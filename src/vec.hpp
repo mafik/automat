@@ -24,8 +24,10 @@ struct Vec : std::vector<T> {
   operator Span<T>() { return {this->data(), this->size()}; }
 
   template <typename U>
-  void Append(const U& u) {
+  Vec::size_type Append(const U& u) {
+    auto x = this->size();
     this->insert(this->end(), (T*)&u, (T*)&u + sizeof(U) / sizeof(T));
+    return x;
   }
 
   // Returns true if the vector contains the given value.

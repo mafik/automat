@@ -16,7 +16,7 @@ namespace automat {
 // repeated within triplet store (a simpler one allows another triplet to describe the number of
 // copies).
 //
-// Because triplets can be the ends of other triplets, and also can be their types, this
+// Because triplets can be the ends of other triplets, and can also be their types, this
 // representation is extremely extensible & uniform. "Everything is a triplet" & "you can always
 // describe something better by adding more triplets".
 //
@@ -70,54 +70,79 @@ struct TripletStore {
     if (id == id_next - 1) {
       --id_next;
     } else {
-      id_free.push_back(id_next);
+      id_free.push_back(id);
     };
   }
 
   struct Triplet {
-    int x, y, z;
+    int a, b, c;
   };
   struct Pair {
     int x, y;
   };
+  struct IndexedTriplet : Triplet {
+    int i_ab, i_ac, i_bc, i_a, i_b, i_c, i_any;
+  };
 
-  Vec<Triplet> store;  // may have gaps!
+  Vec<IndexedTriplet> store;  // may have gaps!
 
-  map<Triplet, set<int>> index_full;
-  map<Pair, set<int>> index_ab;
-  map<Pair, set<int>> index_ac;
-  map<Pair, set<int>> index_bc;
-  map<int, set<int>> index_a;
-  map<int, set<int>> index_b;
-  map<int, set<int>> index_c;
-  set<int> index_any;
+  map<Triplet, int> count_abc;  // simple counter
+  map<Pair, Vec<int>> index_ab;
+  map<Pair, Vec<int>> index_ac;
+  map<Pair, Vec<int>> index_bc;
+  map<int, Vec<int>> index_a;
+  map<int, Vec<int>> index_b;
+  map<int, Vec<int>> index_c;
+  Vec<int> index_any;
 
   int Add(int a, int b, int c) {
     int id = AllocId();
-    if (store.size() <= id) {
-      store.resize(id + 1);
-    }
-    index_full[{a, b, c}].insert(id);
-    index_ab[{a, b}].insert(id);
-    index_ac[{a, c}].insert(id);
-    index_bc[{b, c}].insert(id);
-    index_a[a].insert(id);
-    index_b[b].insert(id);
-    index_c[c].insert(id);
-    index_any.insert(id);
+#define RESIZE(v) \
+  if (v.size() <= id) v.resize(id + 1);
+    RESIZE(store);
+#undef RESIZE
+    ++count_abc[{a, b, c}];
+    int i_ab = index_ab[{a, b}].Append(id);
+    int i_ac = index_ac[{a, c}].Append(id);
+    int i_bc = index_bc[{b, c}].Append(id);
+    int i_a = index_a[a].Append(id);
+    int i_b = index_b[b].Append(id);
+    int i_c = index_c[c].Append(id);
+    int i_any = index_any.Append(id);
+    store[id] = {{a, b, c}, i_ab, i_ac, i_bc, i_a, i_b, i_c, i_any};
     return id;
   }
 
   void Remove(int id) {
-    auto [a, b, c] = store[id];
-    index_full[{a, b, c}].erase(id);
-    index_ab[{a, b}].erase(id);
-    index_ac[{a, c}].erase(id);
-    index_bc[{b, c}].erase(id);
-    index_a[a].erase(id);
-    index_b[b].erase(id);
-    index_c[c].erase(id);
-    index_any.erase(id);
+    auto t = store[id];
+
+#define REMOVE(kind, ...)                 \
+  auto& kind = index_##kind[__VA_ARGS__]; \
+  if (t.i_##kind + 1 != kind.size()) {    \
+    int last = kind.back();               \
+    kind[t.i_##kind] = last;              \
+    store[last].i_##kind = t.i_##kind;    \
+  }                                       \
+  kind.pop_back();
+
+    // REMOVE(abc)
+    if (--count_abc[t] == 0) {
+      count_abc.erase(t);
+    }
+    REMOVE(ab, {t.a, t.b})
+    REMOVE(ac, {t.a, t.c})
+    REMOVE(bc, {t.b, t.c})
+    REMOVE(a, t.a)
+    REMOVE(b, t.b)
+    REMOVE(c, t.c)
+    // REMOVE(any)
+    if (t.i_any + 1 != index_any.size()) {
+      int last = index_any.back();
+      index_any[t.i_any] = last;
+      store[last].i_any = t.i_any;
+    }
+    index_any.pop_back();
+#undef REMOVE
     FreeId(id);
   }
 };

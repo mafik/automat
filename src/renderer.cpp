@@ -138,6 +138,7 @@ struct WidgetDrawableHolder {
 // TODO: replace with a set
 std::mutex cached_widget_drawables_mutex;
 map<uint32_t, WidgetDrawableHolder> cached_widget_drawables;
+vector<uint32_t> destroyed_widget_ids;
 
 // Holds all the data necessary to render a Widget (without refering to the Widget itself).
 struct WidgetDrawable : SkDrawableRTTI {
@@ -276,6 +277,11 @@ struct WidgetDrawable : SkDrawableRTTI {
 sk_sp<SkDrawable> MakeWidgetDrawable(Widget& widget) {
   auto& drawable_holder = WidgetDrawableHolder::FindOrMake(widget.ID());
   return drawable_holder.sk_drawable;
+}
+
+void ReleaseWidgetDrawable(Widget& widget) {
+  auto lock = std::lock_guard(cached_widget_drawables_mutex);
+  destroyed_widget_ids.push_back(widget.ID());
 }
 // In order for remote rendering to work, the bandwidth of rendering commands must fit the
 // capabilities of the network. Automat aspires to render itself over a typical home Wi-Fi -
@@ -1574,6 +1580,21 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
   }
 
   next_frame_request.real_render_millis = time::ToSeconds(time::SteadyNow() - frame_start) * 1000;
+
+  {  // Clean up cached_widget_drawables of destroyed widgets
+    auto lock = std::lock_guard(cached_widget_drawables_mutex);
+    std::erase_if(destroyed_widget_ids, [](uint32_t id) {
+      auto it = cached_widget_drawables.find(id);
+      if (it == cached_widget_drawables.end()) {
+        return true;
+      }
+      if (!it->second.sk_drawable->unique()) {
+        return false;
+      }
+      cached_widget_drawables.erase(it);
+      return true;
+    });
+  }
 
   if (kPowersave) {
     static time::SteadyPoint next_frame = time::kZeroSteady;

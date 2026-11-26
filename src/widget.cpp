@@ -307,6 +307,7 @@ Widget::~Widget() {
     parent->layers.Remove(this);
   }
   GetWidgetIndex().erase(ID());
+  ReleaseWidgetDrawable(*this);
 }
 
 void Widget::CheckAllWidgetsReleased() {

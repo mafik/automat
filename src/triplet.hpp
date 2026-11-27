@@ -97,10 +97,7 @@ struct TripletStore {
 
   int Add(int a, int b, int c) {
     int id = AllocId();
-#define RESIZE(v) \
-  if (v.size() <= id) v.resize(id + 1);
-    RESIZE(store);
-#undef RESIZE
+    if (store.size() <= id) store.resize(id + 1);
     ++count_abc[{a, b, c}];
     int i_ab = index_ab[{a, b}].Append(id);
     int i_ac = index_ac[{a, c}].Append(id);
@@ -116,32 +113,25 @@ struct TripletStore {
   void Remove(int id) {
     auto t = store[id];
 
-#define REMOVE(kind, ...)                 \
-  auto& kind = index_##kind[__VA_ARGS__]; \
-  if (t.i_##kind + 1 != kind.size()) {    \
-    int last = kind.back();               \
-    kind[t.i_##kind] = last;              \
-    store[last].i_##kind = t.i_##kind;    \
-  }                                       \
-  kind.pop_back();
-
-    // REMOVE(abc)
     if (--count_abc[t] == 0) {
       count_abc.erase(t);
     }
-    REMOVE(ab, {t.a, t.b})
-    REMOVE(ac, {t.a, t.c})
-    REMOVE(bc, {t.b, t.c})
-    REMOVE(a, t.a)
-    REMOVE(b, t.b)
-    REMOVE(c, t.c)
-    // REMOVE(any)
-    if (t.i_any + 1 != index_any.size()) {
-      int last = index_any.back();
-      index_any[t.i_any] = last;
-      store[last].i_any = t.i_any;
-    }
-    index_any.pop_back();
+#define REMOVE(position, ...)          \
+  {                                    \
+    auto& list = __VA_ARGS__;          \
+    int last = list.back();            \
+    list[t.position] = last;           \
+    store[last].position = t.position; \
+    list.pop_back();                   \
+  }
+
+    REMOVE(i_ab, index_ab[{t.a, t.b}])
+    REMOVE(i_ac, index_ac[{t.a, t.c}])
+    REMOVE(i_bc, index_bc[{t.b, t.c}])
+    REMOVE(i_a, index_a[t.a])
+    REMOVE(i_b, index_b[t.b])
+    REMOVE(i_c, index_c[t.c])
+    REMOVE(i_any, index_any)
 #undef REMOVE
     FreeId(id);
   }

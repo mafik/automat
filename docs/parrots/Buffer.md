@@ -3,11 +3,12 @@
 ## Problem
 
 Many objects hold bytes that other objects want to see: a Register holds the value of a machine
-register, and an Instruction holds its immediate operand. The observers (the Small Buffer) must read
-these bytes, sometimes write them, and learn when they change, without knowing which object provides
-them. The providers differ in what must happen around an access: the register lives in a machine
-code controller whose thread may be executing, and the immediate lives inside an LLVM instruction
-that must be encoded again after a change.
+register, an Instruction holds its immediate operand, and a File holds the contents of a file. The
+observers (the Small Buffer) must read these bytes, sometimes write them, and learn when they change,
+without knowing which object provides them. The providers differ in what must happen around an
+access: the register lives in a machine code controller whose thread may be executing, the
+immediate lives inside an LLVM instruction that must be encoded again after a change, and a change
+of the contents of a File must reach the user's disk file and the picture of the File.
 
 ## Solution
 
@@ -178,6 +179,15 @@ assembler stores either form (`$-1` and `$0xff` of an 8-bit immediate encode the
 `OnLock` takes no lock and returns the Instruction's own buffer. After a write, `OnUnlock` wakes the
 toys and calls `UpdateMachineCode` of the Assembler.
 
+### File
+
+`library::File` (src/library_file.hpp) exposes `contents`. `OnLock` returns the File's own buffer
+without a lock. After a write, `OnUnlock` increments `contents_monitor`, writes the contents to the
+user's disk file (`FlushToFilesystem`) and decodes them again (`Analyze`), so that the file on disk
+and the picture of the File follow the write. The monitor of the buffer is `contents_monitor`,
+which changes only when the bytes change, so observers of the bytes are not woken by other changes
+of the File.
+
 ## The Small Buffer
 
 The display type of a value (`Text`, `Unsigned`, `Signed`, `Hexadecimal`) lives in an observer
@@ -247,7 +257,8 @@ bytes can show them differently, and the interface carries no state of any obser
 ## Known limits
 
 - The Small Buffer sets `written` before it parses the text, so a text that changes nothing still
-  wakes the toys of the registers or encodes an Instruction again.
+  wakes the toys of the registers, encodes an Instruction again, or writes a File to its disk file
+  and decodes it again.
 - `Assembler::buffer_Impl::OnUnlock` wakes only the Registers in `Assembler::regs`, as
   `RefreshState` does.
 - The printer shows `getImm()`, which keeps the form in which the value was typed: 255 typed as
@@ -260,6 +271,11 @@ bytes can show them differently, and the interface carries no state of any obser
 - The Small Buffer shows only the lowest 8 bytes of a buffer. The type of the Small Buffer of a
   Register is not saved.
 - No provider uses the notification Command.
+- The `lock` of a File stops no writer: `File::Append`, which a Data Offer transfer calls on a worker
+  thread (src/library_data_offer.cpp), can move `contents` to new memory during a guard, and the
+  guard then reads and writes freed memory. `File::buffer_Impl::OnLock` has a TODO for it: taking
+  `File::mutex` there would exclude `Append`, and would also block every other user of the mutex
+  while a guard exists.
 - The Assembler's buffer has no monitor, so a Small Buffer connected to it ticks in every frame.
 - A register write while the thread is in the prologue reaches only the registers that the prologue
   has not loaded yet: the other registers are in the CPU already, and the epilogue writes them over

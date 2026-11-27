@@ -161,6 +161,7 @@ ui::Font& LabelFont() {
 File::File() {
   base_toc[2] = &toggle_filename_tbl;
   base_toc[3] = &croppable_tbl;
+  base_toc[4] = &buffer_tbl;
   toc.store(&base_toc, std::memory_order_relaxed);
 }
 

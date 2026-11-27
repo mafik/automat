@@ -5,9 +5,11 @@
 #include <include/core/SkImage.h>
 #include <include/core/SkPicture.h>
 
+#include <atomic>
 #include <mutex>
 
 #include "base.hpp"
+#include "buffer.hpp"
 #include "crop_tool.hpp"
 #include "image_provider.hpp"
 #include "optional.hpp"
@@ -62,7 +64,7 @@ struct File : Object {
   Str path;  // absolute path on disk, empty when unset
   Optional<bool> show_filename;
   Str contents;
-  uint32_t contents_monitor = 0;
+  std::atomic<uint32_t> contents_monitor = 0;
   mutable uint32_t flushed_monitor = 0;
   sk_sp<SkImage> image;
   sk_sp<SkPicture> icon;
@@ -90,7 +92,30 @@ struct File : Object {
   ui::Tock CropTickToy(CropView&, automat::Toy& cropped_toy, time::Timer&);
   DEF_END(croppable);
 
-  mutable HeapToC base_toc{3};
+  DEF_INTERFACE(File, Buffer, buffer, "Buffer")
+  Locked<Buffer> OnLock(Span<char>& bytes) {
+    // TODO: fix concurrent write from Append
+    // mutex.lock() would suffice but would also make File potentially unresponsive
+    bytes = obj->contents;
+    return AcquireLocked(obj->buffer.Bind());
+  }
+  void OnUnlock(bool written) {
+    if (written) {
+      Status status;
+      ++obj->contents_monitor;
+      obj->FlushToFilesystem(status);
+      obj->Analyze();
+    }
+  }
+  std::atomic<uint32_t>* OnMonitor() { return &obj->contents_monitor; }
+  DEF_END(buffer);
+
+  static constexpr int SlotOf(const Interface::Table& table) {
+    return automat::SlotOf<image_provider_tbl, toggle_filename_tbl, croppable_tbl, buffer_tbl>(
+        table);
+  }
+
+  mutable HeapToC base_toc{4};
 
   File();
   explicit File(StrView name);

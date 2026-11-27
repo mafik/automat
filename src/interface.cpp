@@ -5,6 +5,8 @@
 
 #include <algorithm>
 
+#include "buffer.hpp"
+#include "library_small_buffer.hpp"
 #include "library_switch.hpp"
 #include "menu.hpp"
 #include "object.hpp"
@@ -55,6 +57,9 @@ std::unique_ptr<ui::Widget> Interface::MakeIcon(ui::Widget* parent) const {
 Ptr<Object> Interface::MakeController() const {
   if (auto on_off = dyn_cast<OnOff>(*this)) {
     return MAKE_PTR(library::LinkedSwitch, cast<OnOff>(*this));
+  }
+  if (auto buffer = dyn_cast<Buffer>(*this)) {
+    return MAKE_PTR(library::SmallBuffer, buffer);
   }
   return nullptr;
 }

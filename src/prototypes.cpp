@@ -22,6 +22,7 @@
 #include "library_switch.hpp"
 // TODO: re-enable TensorFlow once the embedded library stops costing ~400 MB
 // #include "library_tensorflow.hpp"
+#include "library_small_buffer.hpp"
 #include "library_tesseract_ocr.hpp"
 #include "library_timeline.hpp"
 #include "library_timer.hpp"
@@ -73,6 +74,7 @@ PrototypeLibrary::PrototypeLibrary() {
 
   index.Register<Switch>();
   index.Register<LinkedSwitch, HideInToolbar>(OnOff{});
+  index.Register<SmallBuffer, HideInToolbar>(Buffer{});
   index.Register<ProgramLauncher, HideInToolbar>();
   index.Register<Process, HideInToolbar>();
   index.Register<MacroRecorder>();

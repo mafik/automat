@@ -150,6 +150,32 @@ void Assembler::ExitCallback(mc::CodePoint code_point) {
 
 Ptr<Object> Assembler::Clone() const { return MAKE_PTR(Assembler); }
 
+Locked<Buffer> Assembler::buffer_Impl::OnLock(Span<char>& bytes) {
+  if (obj->mc_controller == nullptr) return {};
+  Status status;
+  obj->mc_controller->Pause(status);
+  obj->mc_controller->GetState(obj->state, status);
+  if (!OK(status)) obj->ReportError(status.ToStr());
+  mc::Regs& regs = obj->state.regs;
+  bytes = Span<char>(reinterpret_cast<char*>(&regs), sizeof(regs));
+  return AcquireLocked(obj->buffer.Bind());
+}
+
+void Assembler::buffer_Impl::OnUnlock(bool written) {
+  Status status;
+  obj->mc_controller->ChangeState(
+      [&](mc::Controller::State& state) {
+        if (written) state.regs = obj->state.regs;
+        state.paused = false;
+      },
+      status);
+  if (!OK(status)) obj->ReportError(status.ToStr());
+  if (!written) return;
+  for (auto& reg : obj->regs) {
+    reg->WakeToys();
+  }
+}
+
 void UpdateCode(automat::mc::Controller& controller,
                 std::vector<Ptr<automat::library::Instruction>>&& instructions, Status& status) {
   // Sorting allows us to more efficiently search for instructions.
@@ -354,32 +380,31 @@ struct RegisterIndexKnobWidget : public ui::EnumKnobWidget {
   }
 };
 
-RegisterWidget::RegisterWidget(Widget* parent, Object& reg)
+RegisterWidget::RegisterWidget(Widget* parent, Register& reg)
     : ObjectToy(parent, reg),
-      small_buffer_widget(this, reg),
+      small_buffer_toy(this, *reg.small_buffer),
       register_index_knob(std::make_unique<RegisterIndexKnobWidget>(this, reg)) {
-  small_buffer_widget.Measure();
-  small_buffer_widget.local_to_parent.setIdentity();
-  small_buffer_widget.local_to_parent.preTranslate(
-      -small_buffer_widget.width - small_buffer_widget.vertical_margin -
+  small_buffer_toy.local_to_parent.setIdentity();
+  small_buffer_toy.local_to_parent.preTranslate(
+      -small_buffer_toy.CoarseBounds().rect.Width() - SmallBufferToy::VerticalMargin() -
           register_index_knob->kGaugeRadius,
-      small_buffer_widget.vertical_margin - small_buffer_widget.height / 2);
-  layers.OrderInside(&small_buffer_widget);
-  layers.OrderInside(register_index_knob.get());
+      SmallBufferToy::VerticalMargin() - SmallBufferToy::Height() / 2);
 }
 RegisterWidget::~RegisterWidget() = default;
 
+void RegisterWidget::OnPoll(time::Timer& timer) { small_buffer_toy.Poll(timer); }
+
 RRect RegisterWidget::MarbleShape() const {
-  Rect rect(-small_buffer_widget.width - small_buffer_widget.vertical_margin * 2 -
+  Rect rect(-small_buffer_toy.CoarseBounds().rect.Width() - SmallBufferToy::VerticalMargin() * 2 -
                 register_index_knob->kGaugeRadius,
-            -register_index_knob->kGaugeRadius - small_buffer_widget.vertical_margin,
-            register_index_knob->kGaugeRadius + small_buffer_widget.vertical_margin,
-            register_index_knob->kGaugeRadius + small_buffer_widget.vertical_margin);
+            -register_index_knob->kGaugeRadius - SmallBufferToy::VerticalMargin(),
+            register_index_knob->kGaugeRadius + SmallBufferToy::VerticalMargin(),
+            register_index_knob->kGaugeRadius + SmallBufferToy::VerticalMargin());
   return RRect::MakeSimple(rect, rect.Height() / 2);
 }
 
 RRect RegisterWidget::SpearShaft() const {
-  float margin = small_buffer_widget.vertical_margin;
+  float margin = SmallBufferToy::VerticalMargin();
   float width = margin * 0.5f;
   float bottom = register_index_knob->kGaugeRadius + margin - width / 4;
   float left = -width / 2;
@@ -413,7 +438,7 @@ SkPath RegisterWidget::SpearTip() const {
 
 Rect RegisterWidget::Checkerboard() const {
   return Rect::MakeAtZero<::RightX, ::BottomY>(8 * kCellWidth, 8 * kCellHeight)
-      .MoveBy({0, register_index_knob->kGaugeRadius + small_buffer_widget.vertical_margin * 2});
+      .MoveBy({0, register_index_knob->kGaugeRadius + SmallBufferToy::VerticalMargin() * 2});
 }
 
 static constexpr float kBitPositionFontSize = RegisterWidget::kCellHeight * 0.42;
@@ -528,15 +553,13 @@ ui::Tock RegisterWidget::Tick(time::Timer& timer) {
       reg_value = assembler->state.regs[kRegisters[register_index].regs_index];
     }
   }
-
-  small_buffer_widget.WakeAnimation();
   return tock;
 }
 
 void RegisterWidget::Draw(SkCanvas& canvas) const {
   auto marble_shape = MarbleShape();
 
-  float margin = small_buffer_widget.vertical_margin;
+  float margin = SmallBufferToy::VerticalMargin();
   float height = margin * 2 + register_index_knob->kGaugeRadius * 2;
 
   Rect base_rect = Checkerboard();
@@ -780,38 +803,28 @@ void RegisterWidget::Draw(SkCanvas& canvas) const {
 Register::Register(WeakPtr<Assembler> assembler_weak, int register_index)
     : register_index(register_index) {
   assembler_arg->Connect(Interface{assembler_weak.GetUnsafe(), nullptr});
+  small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
 }
 
 Ptr<Object> Register::Clone() const {
   return MAKE_PTR(Register, assembler_arg->FindObjectWeak(), register_index);
 }
 
-void Register::BufferVisit(const BufferVisitor& visitor) {
-  auto assembler = assembler_arg->FindObject();
+Locked<Buffer> Register::buffer_Impl::OnLock(Span<char>& bytes) {
+  auto assembler = obj->assembler_arg->FindObject();
   if (assembler == nullptr) {
-    ReportError("Register is not connected to an assembler");
-    return;
+    obj->ReportError("Register is not connected to an assembler");
+    return {};
   }
-  if (assembler->mc_controller == nullptr) {
-    ReportError("Assembler is not connected to a mc_controller");
-    return;
+  Buffer registers = assembler->buffer.Bind();
+  auto locked = registers.table->lock(registers, bytes);
+  if (!locked) {
+    obj->ReportError("Assembler is not connected to a mc_controller");
+    return {};
   }
-  Status status;
-  bool buffer_modified;
-  assembler->mc_controller->ChangeState(
-      [&](mc::Controller::State& state) {
-        uint64_t* ptr = &state.regs[kRegisters[register_index].regs_index];
-        char* char_ptr = reinterpret_cast<char*>(ptr);
-        buffer_modified = visitor(span<char>(char_ptr, sizeof(state.regs[0])));
-      },
-      status);
-  if (!OK(status)) {
-    ReportError(status.ToStr());
-    return;
-  }
-  if (buffer_modified) {
-    WakeToys();
-  }
+  bytes = bytes.subspan(kRegisters[obj->register_index].regs_index * sizeof(uint64_t),
+                        sizeof(uint64_t));
+  return locked;
 }
 
 void Register::SetText(std::string_view text) {

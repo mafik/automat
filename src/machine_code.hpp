@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ptr.hpp"
+#include "span.hpp"
 #include "status.hpp"
 
 // Namespace for Machine Code related functions
@@ -16,6 +17,7 @@ using Inst = llvm::MCInst;
 using InstBuilder = llvm::MCInstBuilder;
 
 int ImmediateSize(const Inst&);
+Span<char> ImmediateBytes(Inst&);
 
 // Represents a single instruction within a larger program.
 struct ProgramInst {
@@ -86,12 +88,22 @@ struct Controller {
 
     // State of registers prior to the current instruction.
     Regs regs;
+
+    bool paused = false;
   };
 
   using StateVisitor = std::function<void(State&)>;
 
+  // Read State with minimal stopping
   virtual void GetState(State&, Status&) = 0;
   virtual void ChangeState(StateVisitor, Status&) = 0;
+
+  void Pause(Status& status) {
+    ChangeState([](State& state) { state.paused = true; }, status);
+  }
+  void Resume(Status& status) {
+    ChangeState([](State& state) { state.paused = false; }, status);
+  }
 
   // Status will contain an error if the thread was already cancelled.
   virtual void Cancel(Status&) = 0;

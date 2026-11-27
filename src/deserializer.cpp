@@ -255,6 +255,9 @@ void Deserializer::Get(int64_t& result, Status& status) {
   } else if (token.type == JsonToken::kUintTokenType) {
     token.type = kNoTokenType;
     result = token.value.u;
+  } else if (token.type == JsonToken::kUint64TokenType && token.value.u64 <= INT64_MAX) {
+    token.type = kNoTokenType;
+    result = token.value.u64;
   } else {
     AppendErrorMessage(status) += "Expected an integer but got " + ToStr(token.type);
     RecoverParser(*this);

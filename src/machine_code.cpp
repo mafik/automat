@@ -4,8 +4,10 @@
 
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/lib/Target/X86/X86Subtarget.h>
+#include <sys/ucontext.h>
 
 #include <automat/x86.hpp>
+#include <condition_variable>
 
 #include "build_variant.hpp"
 #include "format.hpp"
@@ -31,6 +33,8 @@
 
 #elif defined _WIN32
 #include <windows.h>
+
+#include "optional.hpp"
 #endif
 
 namespace automat::mc {
@@ -39,6 +43,15 @@ namespace automat::mc {
 constexpr bool kDebugCodeController = false;
 
 int ImmediateSize(const Inst& inst) { return ::automat::x86::ImmediateSize(inst.getOpcode()); }
+
+Span<char> ImmediateBytes(Inst& inst) {
+  static_assert(sizeof(llvm::MCOperand) == 16);
+  for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
+    auto& operand = inst.getOperand(i);
+    if (operand.isImm()) return Span<char>(reinterpret_cast<char*>(&operand) + 8, 8);
+  }
+  return {};
+}
 
 struct SignalController;
 thread_local SignalController* active_signal_controller = nullptr;
@@ -93,6 +106,7 @@ struct SignalController : Controller {
 #elif defined _WIN32
   using ThreadHandle = HANDLE;
   using NativeContext = CONTEXT;
+  Optional<CONTEXT> context;
 
 #define REG(context, reg) context.reg
 #define NATIVE_RIP(context) REG(context, Rip)
@@ -119,6 +133,7 @@ struct SignalController : Controller {
 #endif  // __linux__
 
   std::atomic<ThreadHandle> executing_thread_tid{0};
+  std::condition_variable execution_ended;
 
   Regs regs;
   uint64_t cpp_rsp = 0;
@@ -658,6 +673,7 @@ struct SignalController : Controller {
 #endif
       active_signal_controller = nullptr;
       executing_thread_tid.store(0, std::memory_order_relaxed);
+      execution_ended.notify_all();
     }
     auto code_point = InstructionPointerToCodePoint(exit_ptr, true);
     exit_callback(code_point);
@@ -688,78 +704,94 @@ struct SignalController : Controller {
     NATIVE_RIP(context) = rip;
   }
 
-  void GetState(State& state, Status& status) override {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (executing_thread_tid.load(std::memory_order_relaxed)) {
-#if defined __linux__
-      syscall(SYS_tgkill, getpid(), executing_thread_tid.load(std::memory_order_relaxed), SIGUSR1);
-      this->context.wait(nullptr);  // wait until assembly thread puts its context
-      auto& context = *this->context.load();
-#elif defined _WIN32
-      int previous_suspend_count =
-          SuspendThread(executing_thread_tid.load(std::memory_order_relaxed));
-      if (previous_suspend_count) {
-        AppendErrorMessage(status) +=
-            f("Failed to suspend thread {}. Previous suspend count was {}",
-              executing_thread_tid.load(std::memory_order_relaxed), previous_suspend_count);
-      }
-      CONTEXT context;
-      context.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
-      bool got_context =
-          GetThreadContext(executing_thread_tid.load(std::memory_order_relaxed), &context);
-      if (!got_context) {
-        AppendErrorMessage(status) +=
-            f("Failed to get thread context for thread {}: {}",
-              executing_thread_tid.load(std::memory_order_relaxed), GetLastError());
-      }
-#endif
-      StateFromNative(state, context);
-#if defined __linux__
-      this->context = nullptr;
-      this->context.notify_one();
-#elif defined _WIN32
-      ResumeThread(executing_thread_tid.load(std::memory_order_relaxed));
-#endif
-    } else {
-      state.current_instruction.Reset();
-      state.regs = regs;
-    }
+  void GetState(State& copy, Status& status) override {
+    ChangeState([&](State& state) { copy = state; }, status);
   }
 
   void ChangeState(StateVisitor visitor, Status& status) override {
-    std::lock_guard<std::mutex> lock(mutex);
+    std::unique_lock<std::mutex> lock(mutex);
     State state;
     if (executing_thread_tid.load(std::memory_order_relaxed)) {
 #if defined __linux__
-      syscall(SYS_tgkill, getpid(), executing_thread_tid.load(std::memory_order_relaxed), SIGUSR1);
-      this->context.wait(nullptr);  // wait until assembly thread puts its context
+      state.paused = this->context.load(std::memory_order_relaxed) != nullptr;
+      if (!state.paused) {
+        syscall(SYS_tgkill, getpid(), executing_thread_tid.load(std::memory_order_relaxed),
+                SIGUSR1);
+        this->context.wait(nullptr);  // wait until assembly thread puts its context
+      }
       auto& context = *this->context.load();
 #elif defined _WIN32
-      SuspendThread(executing_thread_tid.load(std::memory_order_relaxed));
-      CONTEXT context;
-      context.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
-      GetThreadContext(executing_thread_tid.load(std::memory_order_relaxed), &context);
-#endif
-      auto old_rip = StateFromNative(state, context);
-      visitor(state);
-      uint64_t rip;
-      if (state.current_instruction) {
-        rip = InstToInstructionPointer(state.current_instruction);
-      } else {
-        // DIY "call epilogue"
-        state.regs.RSP -= 8;
-        *(uint64_t*)state.regs.RSP = old_rip;
-        rip = epilogue_address;
+      state.paused = this->context.has_value();
+      if (!state.paused) {
+        int previous_suspend_count =
+            SuspendThread(executing_thread_tid.load(std::memory_order_relaxed));
+        if (previous_suspend_count) {
+          AppendErrorMessage(status) +=
+              f("Failed to suspend thread {}. Previous suspend count was {}",
+                executing_thread_tid.load(std::memory_order_relaxed), previous_suspend_count);
+        }
+        this->context.emplace();
+        this->context->ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
+        if (!GetThreadContext(executing_thread_tid.load(std::memory_order_relaxed),
+                              &*this->context)) {
+          AppendErrorMessage(status) +=
+              f("Failed to get thread context for thread {}: {}",
+                executing_thread_tid.load(std::memory_order_relaxed), GetLastError());
+        }
       }
-      StateToNative(context, state, rip);
-#if defined __linux__
-      this->context = nullptr;
-      this->context.notify_one();
-#elif defined _WIN32
-      SetThreadContext(executing_thread_tid.load(std::memory_order_relaxed), &context);
-      ResumeThread(executing_thread_tid.load(std::memory_order_relaxed));
+      auto& context = *this->context;
 #endif
-    } else {
+      uint64_t old_rip = NATIVE_RIP(context);
+      if (old_rip >= epilogue_address && old_rip < (uint64_t)prologue_fn) {
+#if defined __linux__
+        this->context = nullptr;
+        this->context.notify_one();
+#elif defined _WIN32
+        SetThreadContext(executing_thread_tid.load(std::memory_order_relaxed), &context);
+        ResumeThread(executing_thread_tid.load(std::memory_order_relaxed));
+        this->context.reset();
+#endif
+        execution_ended.wait(
+            lock, [&] { return executing_thread_tid.load(std::memory_order_relaxed) == 0; });
+        state.paused = false;
+      } else {
+        auto code_point = InstructionPointerToCodePoint(old_rip, false);
+        if (code_point.instruction) {
+          StateFromNative(state, context);
+        } else {
+          state.regs = regs;
+        }
+        visitor(state);
+        if (code_point.instruction) {
+          uint64_t rip = old_rip;
+          if (!state.current_instruction) {
+            // DIY "call epilogue"
+            state.regs.RSP -= 8;
+            *(uint64_t*)state.regs.RSP = old_rip;
+            rip = epilogue_address;
+          } else if (state.current_instruction != *code_point.instruction) {
+            rip = InstToInstructionPointer(state.current_instruction);
+          }
+          StateToNative(context, state, rip);
+        } else {
+          regs = state.regs;
+        }
+#if defined __linux__
+        if (!state.paused) {
+          this->context = nullptr;
+          this->context.notify_one();
+        }
+#elif defined _WIN32
+        SetThreadContext(executing_thread_tid.load(std::memory_order_relaxed), &context);
+        if (!state.paused) {
+          ResumeThread(executing_thread_tid.load(std::memory_order_relaxed));
+          this->context.reset();
+        }
+#endif
+      }
+    }
+    // test executing_thread_tid again because execution_ended.wait may set it to zero
+    if (executing_thread_tid.load(std::memory_order_relaxed) == 0) {
       state.regs = regs;
       visitor(state);
       regs = state.regs;

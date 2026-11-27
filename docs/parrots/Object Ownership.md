@@ -41,7 +41,10 @@ boards are loaded, `LoadState` (src/persistence.cpp) rotates each owner list bac
 home.
 
 The structural holders are `Location::object`, `Board::locations`, `Board::wallpaper`
-(docs/parrots/Boards.md), `Timeline::tracks` and `ProgramLauncher::launch`. Every other reference to an Object stays a `Ptr`: locals, task
+(docs/parrots/Boards.md), `Timeline::tracks`, `ProgramLauncher::launch`, and `Register::small_buffer`
+and `Instruction::small_buffer`, the Small Buffer that a Register owns and that an Instruction owns
+when its opcode has an immediate (docs/parrots/Buffer.md). Every
+other reference to an Object stays a `Ptr`: locals, task
 targets, the locations dragged by a pointer, prototypes, the results of an owner walk. A `Ptr`
 keeps an object alive without becoming its owner, so an object held only by temporaries reports
 no owners. A holder becomes an `Owned` link exactly when a query for the object's owners should

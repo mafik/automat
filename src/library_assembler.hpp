@@ -9,13 +9,14 @@
 #include <llvm/Target/TargetMachine.h>
 
 #include "animation.hpp"
+#include "buffer.hpp"
 #include "command.hpp"
 #include "library_instruction.hpp"
+#include "library_small_buffer.hpp"
 #include "machine_code.hpp"
 #include "object.hpp"
 #include "shared_or_weak.hpp"
 #include "status.hpp"
-#include "ui_small_buffer_widget.hpp"
 
 namespace automat::library {
 
@@ -44,7 +45,7 @@ struct RegisterWidget : public ObjectToy {
   constexpr static float kHexMargin = 0.5_mm;
   constexpr static float kBendR = kCellWidth / 4;
 
-  ui::SmallBufferWidget small_buffer_widget;
+  SmallBufferToy small_buffer_toy;
   std::unique_ptr<RegisterIndexKnobWidget> register_index_knob;
 
   animation::Kinetic<float> wrap_position_offset;
@@ -55,7 +56,7 @@ struct RegisterWidget : public ObjectToy {
   int register_index = 0;
   uint64_t reg_value = 0;
 
-  RegisterWidget(Widget* parent, Object& reg);
+  RegisterWidget(Widget* parent, Register&);
   ~RegisterWidget();
   Ptr<Register> LockRegister() const { return LockObject<Register>(); }
   std::string_view Name() const override;
@@ -67,6 +68,7 @@ struct RegisterWidget : public ObjectToy {
   SkPath FlagFront() const;
   SkPath FlagBack() const;
   float HexWidth() const;
+  void OnPoll(time::Timer&) override;
   Tock Tick(time::Timer&) override;
   void Draw(SkCanvas&) const override;
   void ConnectionPositions(Vec<Vec2AndDir>& out_positions) const override;
@@ -84,12 +86,11 @@ struct AssemblerWidget : ObjectToy {
   void FillMenu(ui::Pointer&, Menu&) override;
 };
 
-struct Register : Object, Buffer {
+struct Register : Object {
   using Toy = RegisterWidget;
   int register_index;  // index into kRegisters
   int wrap_position = 8;
   int size = 64;
-  Buffer::Type type = Buffer::Type::Hexadecimal;
 
   DEF_INTERFACE(Register, ObjectArgument<Assembler>, assembler_arg, "Reg's Assembler")
   static constexpr auto kStyle = Argument::Style::Spotlight;
@@ -107,6 +108,13 @@ struct Register : Object, Buffer {
   std::unique_ptr<Action> OnActivate(ui::Pointer&, automat::Toy*);
   DEF_END(index);
 
+  DEF_INTERFACE(Register, Buffer, buffer, "Buffer")
+  Locked<Buffer> OnLock(Span<char>& bytes);
+  std::atomic<uint32_t>* OnMonitor() { return &obj->monitor; }
+  DEF_END(buffer);
+
+  Owned<SmallBuffer> small_buffer{*this};
+
   Register(WeakPtr<Assembler> assembler_weak, int register_index);
 
   Ptr<Object> Clone() const override;
@@ -115,15 +123,7 @@ struct Register : Object, Buffer {
     return make_unique<RegisterWidget>(parent, *this);
   }
 
-  void BufferVisit(const BufferVisitor&) override;
-  Type GetBufferType() override { return type; };
-  bool IsBufferTypeMutable() override { return true; }
-  void SetBufferType(Type new_type) override {
-    type = new_type;
-    WakeToys();
-  }
-
-  INTERFACES(assembler_arg_tbl, index_tbl);
+  INTERFACES(assembler_arg_tbl, index_tbl, buffer_tbl);
   void SetText(std::string_view text) override;
 
   void SerializeState(ObjectSerializer& writer) const override;
@@ -160,8 +160,13 @@ struct Assembler : Object {
   }
   DEF_END(cancel);
 
+  DEF_INTERFACE(Assembler, Buffer, buffer, "Register values")
+  Locked<Buffer> OnLock(Span<char>& bytes);
+  void OnUnlock(bool written);
+  DEF_END(buffer);
+
   Ptr<Object> Clone() const override;
-  INTERFACES(running_tbl, run_tbl, cancel_tbl, kRegistersMenu);
+  INTERFACES(running_tbl, run_tbl, cancel_tbl, buffer_tbl, kRegistersMenu);
 
   Assembler();
 

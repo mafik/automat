@@ -24,6 +24,7 @@
 #include <llvm/lib/Target/X86/X86Subtarget.h>
 
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <memory>
 #include <tracy/Tracy.hpp>
@@ -196,14 +197,17 @@ Instruction::Instruction() {
 
 Instruction::Instruction(const Instruction& other)
     : Object(other),
-      Buffer(other),
       mc_inst(other.mc_inst),
       assembler_weak(other.assembler_weak),
       next(other.next),
       jump_arg(other.jump_arg),
-      base_toc(other.base_toc),
-      imm_type(other.imm_type) {
+      base_toc(other.base_toc) {
   toc.store(&base_toc, std::memory_order_relaxed);
+  if (other.small_buffer) {
+    small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
+    small_buffer->type = other.small_buffer->type;
+    small_buffer->size = other.small_buffer->size;
+  }
 }
 
 void Instruction::UpdateToC() {
@@ -213,6 +217,15 @@ void Instruction::UpdateToC() {
   bool is_terminal = (opcode == X86::JMP_1 || opcode == X86::JMP_4 || info.isReturn());
   base_toc[3] = is_terminal ? nullptr : &next_tbl;
   base_toc[4] = info.isBranch() || info.isCall() ? &jump_arg_tbl : nullptr;
+  bool has_immediate = mc::ImmediateSize(mc_inst) > 0;
+  base_toc[5] = has_immediate ? &buffer_tbl : nullptr;
+  if (!has_immediate) {
+    small_buffer = nullptr;
+  } else if (!small_buffer) {
+    small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
+    small_buffer->type = SmallBuffer::Type::Unsigned;
+  }
+  if (has_immediate) small_buffer->size = mc::ImmediateSize(mc_inst);
   ReattachHooks();
 }
 
@@ -227,26 +240,17 @@ LoopControl Instruction::Interfaces(const std::function<LoopControl(Interface)>&
 string_view Instruction::Name() const { return "Instruction"; }
 Ptr<Object> Instruction::Clone() const { return MAKE_PTR(Instruction, *this); }
 
-void Instruction::BufferVisit(const BufferVisitor& visitor) {
-  unsigned n = mc_inst.getNumOperands();
-  for (unsigned i = 0; i < n; ++i) {
-    auto& operand = mc_inst.getOperand(i);
-    if (operand.isImm()) {
-      int64_t imm = operand.getImm();
-      size_t size = mc::ImmediateSize(mc_inst);
-      span<char> span = {reinterpret_cast<char*>(&imm), size};
-      bool changed = visitor(span);
-      if (changed) {
-        operand.setImm(imm);
-        WakeToys();
-        if (auto assembler = FindAssembler(*this)) {
-          assembler->UpdateMachineCode();
-        }
-      }
-      return;
-    }
+Locked<Buffer> Instruction::buffer_Impl::OnLock(Span<char>& bytes) {
+  bytes = mc::ImmediateBytes(obj->mc_inst);
+  return AcquireLocked(obj->buffer.Bind());
+}
+
+void Instruction::buffer_Impl::OnUnlock(bool written) {
+  if (!written) return;
+  obj->WakeToys();
+  if (auto assembler = FindAssembler(*obj)) {
+    assembler->UpdateMachineCode();
   }
-  visitor(span<char>{});
 }
 
 void Instruction::Run() {
@@ -3043,10 +3047,9 @@ struct LoopConditionCodeWidget : public EnumKnobWidget {
 
 Instruction::Widget::Widget(ui::Widget* parent, Object& object) : ObjectToy(parent, object) {
   auto instruction = LockObject<Instruction>();
-  if (instruction->BufferSize() > 0) {
-    imm_widget = std::make_unique<ui::SmallBufferWidget>(this, *instruction);
-    imm_widget->local_to_parent.setIdentity();
-    imm_widget->Measure();
+  if (instruction->small_buffer) {
+    imm_toy = std::make_unique<SmallBufferToy>(this, *instruction->small_buffer);
+    imm_toy->local_to_parent.setIdentity();
   }
   auto tokens = PrintInstruction(instruction->mc_inst);
   for (int token_i = 0; token_i < tokens.size(); ++token_i) {
@@ -3070,8 +3073,11 @@ PersistentImage reverse = PersistentImage::MakeFromAsset(
     PersistentImage::MakeArgs{.width = Instruction::Widget::kWidth -
                                        Instruction::Widget::kBorderMargin * 2});
 
+void Instruction::Widget::OnPoll(time::Timer& timer) {
+  if (imm_toy) imm_toy->Poll(timer);
+}
+
 ui::Tock Instruction::Widget::Tick(time::Timer& timer) {
-  if (imm_widget) imm_widget->WakeAnimation();
   auto instruction = this->LockObject<Instruction>();
   if (!instruction) {
     return Tock::Draw;
@@ -3106,7 +3112,7 @@ ui::Tock Instruction::Widget::Tick(time::Timer& timer) {
         token_width_base[token_i] = kRegisterTokenWidth;
         break;
       case Token::ImmediateOperand:
-        token_width_base[token_i] = imm_widget->width;
+        token_width_base[token_i] = imm_toy->CoarseBounds().rect.Width();
         break;
       case Token::FixedFlag:
         token_width_base[token_i] = kFixedFlagWidth;
@@ -3174,7 +3180,7 @@ ui::Tock Instruction::Widget::Tick(time::Timer& timer) {
         mat.preScale(scale, scale, kXCenter, kYCenter);
         mat.preTranslate(x, y);
         if (token.tag == Token::ImmediateOperand) {
-          imm_widget->local_to_parent = SkM44(mat);
+          imm_toy->local_to_parent = SkM44(mat);
         } else {
           mat.preTranslate(kConditionCodeTokenWidth / 2, kConditionCodeTokenWidth / 2 - 2_mm);
           condition_code_widget->local_to_parent = SkM44(mat);
@@ -3431,27 +3437,16 @@ void Instruction::SerializeState(ObjectSerializer& writer) const {
   auto opcode_name = assembler.mc_instr_info->getName(mc_inst.getOpcode());
   writer.String(opcode_name.data(), opcode_name.size());
   auto this_mut = const_cast<Instruction*>(this);
-  auto imm_bytes = this_mut->BufferRead();
+  Str imm_bytes;
+  if (small_buffer) {
+    BufferGuard guard(this_mut->buffer.Bind());
+    imm_bytes = Str(guard.bytes.data(), guard.bytes.size());
+  }
+  auto imm_type = small_buffer ? small_buffer->type : SmallBuffer::Type::Unsigned;
   if (!imm_bytes.empty()) {
     writer.Key("immediate_mode");
-    switch (imm_type) {
-      case Buffer::Type::Signed:
-        writer.String("signed");
-        break;
-      case Buffer::Type::Unsigned:
-        writer.String("unsigned");
-        break;
-      case Buffer::Type::Hexadecimal:
-        writer.String("hexadecimal");
-        break;
-      case Buffer::Type::Text:
-        writer.String("text");
-        break;
-      default:
-        ERROR << "Can't serialize unknown immediate operand";
-        writer.Null();
-        break;
-    }
+    StrView mode_name = SmallBuffer::kTypeNames[(int)imm_type];
+    writer.String(mode_name.data(), mode_name.size());
   }
   if (mc_inst.getNumOperands() > 0) {
     writer.Key("operands");
@@ -3461,18 +3456,18 @@ void Instruction::SerializeState(ObjectSerializer& writer) const {
       auto& operand = mc_inst.getOperand(i);
       if (operand.isImm()) {
         has_imm = true;
-        if (imm_type == Buffer::Type::Signed) {
+        if (imm_type == SmallBuffer::Type::Signed) {
           writer.Int64(operand.getImm());
-        } else if (imm_type == Buffer::Type::Unsigned) {
+        } else if (imm_type == SmallBuffer::Type::Unsigned) {
           writer.Uint64(operand.getImm());
-        } else if (imm_type == Buffer::Type::Hexadecimal) {
+        } else if (imm_type == SmallBuffer::Type::Hexadecimal) {
           while (imm_bytes.size() < 8) {
             imm_bytes += '\0';
           }
           uint64_t value = *reinterpret_cast<uint64_t*>(imm_bytes.data());
           auto str = f("{:x}", value);
           writer.String(str.data(), str.size());
-        } else if (imm_type == Buffer::Type::Text) {
+        } else if (imm_type == SmallBuffer::Type::Text) {
           writer.String(imm_bytes.data(), imm_bytes.size());
         }
       } else if (operand.isReg()) {
@@ -3523,20 +3518,19 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
   } else if (key == "immediate_mode") {
     Str mode_name;
     d.Get(mode_name, status);
+    auto& names = SmallBuffer::kTypeNames;
+    auto found = std::find(std::begin(names), std::end(names), mode_name);
     if (!OK(status)) {
       AppendErrorMessage(status) += "Immediate mode must be a string";
-    } else if (mode_name == "signed") {
-      imm_type = Buffer::Type::Signed;
-    } else if (mode_name == "unsigned") {
-      imm_type = Buffer::Type::Unsigned;
-    } else if (mode_name == "hexadecimal") {
-      imm_type = Buffer::Type::Hexadecimal;
-    } else if (mode_name == "text") {
-      imm_type = Buffer::Type::Text;
-    } else {
+    } else if (found == std::end(names)) {
       AppendErrorMessage(status) += "Unknown immediate mode";
+    } else if (!small_buffer) {
+      AppendErrorMessage(status) += "Opcode has no immediate";
+    } else {
+      small_buffer->type = (SmallBuffer::Type)(found - std::begin(names));
     }
   } else if (key == "operands") {
+    auto imm_type = small_buffer ? small_buffer->type : SmallBuffer::Type::Unsigned;
     auto& instr_info = assembler.mc_instr_info->get(mc_inst.getOpcode());
     for (auto operand_i : ArrayView(d, status)) {
       if (operand_i >= instr_info.getNumOperands()) {
@@ -3568,7 +3562,7 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
         mc_inst.addOperand(MCOperand::createReg(reg_i->second));
       } else {
         // Immediate
-        if (imm_type == Buffer::Type::Signed) {
+        if (imm_type == SmallBuffer::Type::Signed) {
           int64_t immediate;
           d.Get(immediate, status);
           if (!OK(status)) {
@@ -3581,7 +3575,7 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
             break;
           }
           mc_inst.addOperand(MCOperand::createImm(immediate));
-        } else if (imm_type == Buffer::Type::Unsigned) {
+        } else if (imm_type == SmallBuffer::Type::Unsigned) {
           uint64_t immediate;
           d.Get(immediate, status);
           if (!OK(status)) {
@@ -3594,7 +3588,8 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
             break;
           }
           mc_inst.addOperand(MCOperand::createImm(immediate));
-        } else if (imm_type == Buffer::Type::Hexadecimal || imm_type == Buffer::Type::Text) {
+        } else if (imm_type == SmallBuffer::Type::Hexadecimal ||
+                   imm_type == SmallBuffer::Type::Text) {
           Str str;
           d.Get(str, status);
           if (!OK(status)) {
@@ -3606,9 +3601,9 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
             msg += " must be a string";
             break;
           }
-          if (imm_type == Buffer::Type::Hexadecimal) {
+          if (imm_type == SmallBuffer::Type::Hexadecimal) {
             uint64_t value = 0;
-            sscanf(str.data(), "%lx", &value);
+            std::from_chars(str.data(), str.data() + str.size(), value, 16);
             mc_inst.addOperand(MCOperand::createImm(value));
           } else {
             while (str.size() < 8) {

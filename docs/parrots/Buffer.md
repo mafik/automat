@@ -1,0 +1,284 @@
+# Buffer
+
+## Problem
+
+Many objects hold bytes that other objects want to see: a Register holds the value of a machine
+register, and an Instruction holds its immediate operand. The observers (the Small Buffer) must read
+these bytes, sometimes write them, and learn when they change, without knowing which object provides
+them. The providers differ in what must happen around an access: the register lives in a machine
+code controller whose thread may be executing, and the immediate lives inside an LLVM instruction
+that must be encoded again after a change.
+
+## Solution
+
+`Buffer` (src/buffer.hpp) is an interface (`Interface::kBuffer`) through which an object exposes one
+contiguous run of bytes. The bytes are the provider's own storage, not a copy. An observer reads
+and writes through a `BufferGuard`. Change notification has
+three forms, and the provider chooses the one that fits it; an observer that polls needs one call,
+`Buffer::PollChanged`, for all of them.
+
+## The table
+
+`Buffer::Def` fills each entry of `Buffer::Table` from the implementer member of the same name
+(`OnLock`, `OnUnlock`, `kWritable`, `OnMonitor`, `ChangedIdx`) when the implementer has one.
+
+- `lock(bytes)` stops every writer of the bytes other than the caller, stores the bytes in `bytes`
+  and returns the buffer that holds the lock as a `Locked<Buffer>`, which keeps its object alive.
+  That is the provider's own buffer, or the buffer of another object to which the provider passed
+  its lock on; in the second case the provider may narrow `bytes` to its part of the other
+  buffer's bytes. An empty binding means that nothing was locked. A provider that has no bytes at
+  the moment stores an empty span. The default locks nothing.
+- `unlock(written)` is called on the buffer that `lock` returned, never on a provider that passed
+  its lock on. `written` tells the buffer whether the caller may have changed the bytes, so that it
+  does the work that follows a change (waking toys, encoding machine code) only after a write. The
+  default does nothing.
+- `writable` is false for a provider whose bytes must not be written. The default is true. Code
+  that writes tests it on the buffer that holds the lock (`guard.buffer`).
+- `monitor` returns an atomic counter that the provider increments after every change of its
+  bytes. The entry is null when the bytes change without notice.
+- `changed_idx` is the slot in the provider's table of contents of a Command that the provider
+  runs after a change, so that an observer can sync to it (`docs/parrots/Hooks.md`). Slots are
+  numbered from 1, and 0 means that the provider has no such Command.
+
+## The guard
+
+`BufferGuard` holds `bytes` and `buffer`, the `Locked<Buffer>` that `lock` returned, and `written`,
+which the code that writes sets. It calls `lock` when it is made and, when `buffer` is not empty,
+`unlock(written)` when it is destroyed, so an early return cannot leave a buffer locked. One guard
+type serves readers and writers: a writer tests `guard.buffer.table->writable`, writes into
+`bytes` and sets `written`. `bytes` is declared before `buffer`, because `lock` stores into it while
+`buffer` is initialized.
+
+A guard is held for one short access on one thread: a provider may stop other threads while it is
+locked (the Assembler pauses the machine code). Code that needs several registers at once locks the
+buffer of the Assembler once.
+
+## Change notification
+
+The three forms correspond to three kinds of providers:
+
+- No notification (`monitor` is null): the bytes change at any time. Observers poll continuously
+  at a rate that they choose.
+- A monitor: the provider increments a counter after it wrote, so an observer reads the bytes only
+  after a change and reads nothing while nothing changes.
+- A notification Command (`changed_idx`): a provider that learns of changes from an event runs the
+  Command, and an observer can be synced to it.
+
+`Buffer::PollChanged(seen)` is the one call that an observer that polls needs. With a monitor it
+returns true once per change of the counter and stores the new value in `seen`. Without a monitor
+it always returns true, also when the provider has a notification Command, because an observer that
+polls has no other way to see a change. The toys call it from `OnPoll` and wake themselves when it
+returns true. No object implements a notification Command, and nothing syncs to `changed_idx`
+automatically.
+
+## The providers
+
+### Assembler and Register
+
+`library::Assembler` (src/library_assembler.hpp) exposes all registers of its machine code
+controller as one buffer, the 16 registers of `mc::Regs` with 8 bytes each. The bytes are
+`Assembler::state.regs`, the Assembler's own copy of the state of the controller.
+
+`mc::SignalController` (src/machine_code.cpp) keeps the registers in `regs`, the save area of the
+glue code at the end of the code buffer, while no machine code runs: the prologue loads every
+register from `regs`, and the epilogue stores every register into it. While machine code runs, the
+registers are in the CPU of the executing thread, and while that thread is stopped, in its context.
+
+`mc::Controller::State` (src/machine_code.hpp) holds the instruction that is about to be executed,
+the registers and `paused`. `GetState` reads the state, and `ChangeState` calls a visitor on it and
+applies the result. Each of them holds the mutex of the controller for its whole body and releases
+it before it returns. `Pause` and `Resume` are `ChangeState` calls whose visitors set `paused` to
+true and to false.
+
+The thread that executes the machine code is held from a call that ends with `paused` true until a
+call that ends with `paused` false. On Linux it waits in the handler of `SIGUSR1`, and the member
+`context` holds the address of its `ucontext_t`. On Windows it is suspended, and the member
+`context`, an `Optional<CONTEXT>`, holds its context. On both platforms `context` is present only
+while the thread is held, so a call tells a held thread by `context` alone.
+
+`ChangeState` goes through these steps:
+
+1. While no code runs (`executing_thread_tid` is 0), the state is `regs` without an instruction,
+   the visitor runs on it, and the registers are written back into `regs`. `paused` has no effect
+   there and is reported false. An instruction set by the visitor appends an error, because setting
+   an instruction does not start an execution.
+2. While code runs, the thread is stopped once, unless it is held already: on Linux by `SIGUSR1`,
+   whose handler stores the address of its context in `context` and waits until the caller sets it
+   back to null; on Windows by `SuspendThread`, followed by `GetThreadContext` into `context`.
+   `paused` is true when the thread was held before the call. The instruction pointer in the context
+   tells where the thread is:
+   - In an instruction of the program (its body, or the jump or the exit call that follows it), the
+     state comes from the context (`StateFromNative`).
+   - In the epilogue (from `epilogue_address` to `prologue_fn`), the registers are split between the
+     CPU and `regs`, and a write could be lost. The thread is released, and the call waits on the
+     condition variable `execution_ended` until `executing_thread_tid` is 0. The wait releases the
+     mutex, so the thread can leave the epilogue and take the mutex in `Execute`, which sets
+     `executing_thread_tid` to 0 and notifies `execution_ended`. The call then continues with
+     step 1.
+   - Elsewhere (in the prologue, or in the C++ code of `Execute` before or after it), the state is
+     `regs` without an instruction.
+3. The visitor runs on the state.
+4. In an instruction, the registers are written into the context (`StateToNative`). While
+   `current_instruction` is the instruction of the stop, the instruction pointer stays where the
+   thread was stopped, because a stop often lands on the jump or the exit call that follows an
+   instruction, and a restart of that instruction would execute it twice. When the visitor set
+   another instruction, the thread moves to its start. When the visitor reset the instruction, the
+   thread leaves through the epilogue, as if the code at the stop had called the epilogue.
+   Elsewhere, the registers are written into `regs`, and the instruction pointer does not change.
+5. With `paused` true the thread stays held; on Windows `SetThreadContext` writes the context into
+   the thread at once. With `paused` false the thread is released: on Linux `context` is set to
+   null, and the handler returns into the context; on Windows `SetThreadContext` and
+   `ResumeThread` follow, and `context` is emptied.
+
+`GetState` is a `ChangeState` whose visitor copies the state, so it changes nothing: a held thread
+stays held, and a thread that the call stopped is released. `Cancel` is a `ChangeState` that resets
+the instruction. Failures of `SuspendThread` and `GetThreadContext` are appended to `status`.
+
+`Assembler::buffer_Impl::OnLock` calls `Pause` and then `GetState` into `Assembler::state`, and
+returns the bytes of `Assembler::state.regs`. `OnUnlock` calls `ChangeState` with a visitor that
+copies `Assembler::state.regs` into the state after a write and sets `paused` to false. Both report
+a failure as an Error of the Assembler. After a write, `OnUnlock` calls `WakeToys` of each Register
+in `Assembler::regs`, so the toys that observe the monitors of the registers (`RegisterWidget` and
+the toys of their Small Buffers) wake. The Assembler's buffer has no monitor, because its bytes
+change whenever machine code runs.
+
+`library::Register` passes its lock on: `Register::buffer_Impl::OnLock` locks the buffer of the
+Assembler that its argument points to, narrows `bytes` to the 8 bytes of its register and returns
+the Assembler's `Locked<Buffer>`. The Register keeps no state and has no `unlock`, so the `unlock`
+always reaches the Assembler that was locked, also when the Register is connected to another
+Assembler or the Assembler is removed while the guard exists. A Register without an Assembler, or
+whose Assembler has no controller, reports an Error and returns an empty binding and empty bytes.
+
+The mutex of the controller is held only during a call of `GetState` or `ChangeState`, so the
+thread that holds a guard of an Assembler, and every other thread, may call the controller while
+the guard exists. A call during the guard keeps a held thread held, unless its visitor sets `paused`
+to false.
+
+### Instruction
+
+`library::Instruction` (src/library_instruction.hpp) exposes its immediate operand inside its
+`llvm::MCInst`. `mc::ImmediateBytes` (src/machine_code.hpp) returns all 8 bytes of the `int64_t`
+inside the `llvm::MCOperand` of the first immediate operand. LLVM keeps that value private and has
+no accessor that returns a reference, so the pointer comes from the layout of the class: the kind of
+the operand is one byte at offset 0, and the 8-aligned union of values follows at offset 8, which a
+`static_assert` on the size of the class (16 bytes) guards. x86-64 is little-endian, so the low N
+bytes of the value, where N is `mc::ImmediateSize`, are the bytes that the encoder writes into the
+machine code. An instruction without an immediate operand has an empty span. A condition code is an
+immediate operand too, but its opcode has `ImmediateSize` 0, so the Instruction has no Buffer for
+it.
+
+The buffer is the whole `int64_t`, because the printer and the saved state read all of it, and a
+write of only the low N bytes would leave the high bytes of an earlier value. Whether the value
+extends into the high bytes with its sign or with zeros is known only to the Small Buffer that edits
+it, which holds the display type and the size of the value, so the Small Buffer clamps and extends
+the value, and the Instruction does not change the bytes. The generated data of src/llvm_asm.py
+states the size of an immediate and not whether the CPU extends it with its sign, and LLVM's own
+assembler stores either form (`$-1` and `$0xff` of an 8-bit immediate encode the same byte).
+
+`OnLock` takes no lock and returns the Instruction's own buffer. After a write, `OnUnlock` wakes the
+toys and calls `UpdateMachineCode` of the Assembler.
+
+## The Small Buffer
+
+The display type of a value (`Text`, `Unsigned`, `Signed`, `Hexadecimal`) lives in an observer
+object, `library::SmallBuffer` (src/library_small_buffer.hpp), and not in the interface. A Buffer
+gives bytes only; how they are shown is a property of the observer, so two observers of the same
+bytes can show them differently, and the interface carries no state of any observer.
+
+- The Small Buffer has an `InterfaceArgument<Buffer>` `buffer`, the `type`, the `size`, a
+  `Text` interface `text` and the Command `cycle_type`. It shows at most `kMaxBytes` (8) bytes of
+  the guard, and the low `size` of them, or all of them when they are fewer, form the value,
+  one little-endian integer. `text_Impl::OnGet` formats the value by the type: `Signed` extended
+  with its sign, `Unsigned` and `Hexadecimal` extended with zeros, `Text` as its bytes without the
+  trailing zero bytes. The bytes above the value do not change what it shows.
+  `text_Impl::OnSet` parses the text and clamps the number to the range of the value for the type
+  (an 8-bit `Signed` value to -128 to 127, an 8-bit `Unsigned` or `Hexadecimal` value to 0 to
+  255); of a `Text` it takes at most `size` bytes. It writes the result into all bytes that
+  it shows through a `BufferGuard`, extended with the sign for `Signed` and with zeros otherwise,
+  when the locked buffer is `writable` and has bytes. `cycle_type` changes only the type and keeps
+  the bytes, so the same bits are then shown in the next type.
+- `size` is `kMaxBytes` for a free Small Buffer and for the Small Buffer of a Register, so
+  their value is all bytes that they show and no byte outside it is written.
+  `Instruction::UpdateToC` sets it to `mc::ImmediateSize` of the opcode, so the 8 bytes of the
+  immediate hold a value of the size of the immediate, and `getImm()` equals the value in the type
+  in which it was typed. `size` is not saved: an Instruction sets it from its opcode when the
+  opcode is loaded. `SmallBuffer::Clone` and the copy constructor of the Instruction copy it with
+  the type.
+- `Register` and `Instruction` each own their Small Buffer through `Owned<SmallBuffer> small_buffer`
+  (`docs/parrots/Object Ownership.md`), connected to their own buffer. A Register makes it in its
+  constructor. An Instruction has a Small Buffer and the Buffer entry in its table of contents only
+  when its opcode has an immediate (`mc::ImmediateSize` above 0). `Instruction::UpdateToC` makes or
+  drops both whenever the opcode changes, so an Instruction without an immediate shows no field for
+  it. The saved `"opcode"` precedes `"immediate_mode"` and `"operands"`, so the Small Buffer exists
+  before its type is read, and the operands are parsed with that type. An Instruction without a
+  Small Buffer saves and loads its condition codes, which are immediate operands too, as `Unsigned`,
+  and does not lock its buffer for saving, because `buffer.Bind()` reads the slot of the Buffer in
+  the table of contents. The Small Buffer saves its own type under `"value_type"`, because `"type"`
+  is the key of the object type.
+- `Interface::MakeController` (src/interface.cpp) makes a free Small Buffer connected to a Buffer,
+  so a Buffer option dragged out of a menu becomes a Small Buffer. The four names of the types are
+  one array, `SmallBuffer::kTypeNames`, which the Small Buffer and the Instruction use for saving.
+- `library::SmallBufferToy` (src/library_small_buffer.hpp) is the one toy of a Small Buffer. It is
+  an `ObjectToy`: `SmallBuffer::MakeToy` makes it for a free Small Buffer, and `RegisterWidget` and
+  `Instruction::Widget` hold one for the Small Buffer that their object owns and only forward `Poll`
+  to it. `Instruction::Widget` makes its toy in its constructor when the Instruction has a Small
+  Buffer; no path changes whether the opcode of an Instruction with a widget has an immediate. The
+  toy holds the `size` that it observed as its number of bytes, the white background, the type
+  button and the start of the cable. Its child `SmallBufferToy::TextField`, a `TextFieldBase`, reads
+  and writes through the Small Buffer's `text`, draws the text and maps the caret, with the font of
+  the type that its toy shows. The type button lies in front of the text field, so that a press on
+  it cycles the type instead of placing a caret.
+- The fonts and the sizes are parameters of the class `SmallBufferToy`, the same for every toy.
+  `GetFont` gives one font per display type. `VerticalMargin` and `Height` follow from the fonts
+  alone. `Width` follows from the fonts and the number of bytes, and gives the width that the
+  widest value of every display type needs; the widths for 0 to `kMaxBytes` bytes are computed
+  once. `CoarseBounds` computes the bounds of a toy from its number of bytes. `RegisterWidget` and
+  `Instruction::Widget` lay out their own parts with `CoarseBounds` of their toy and with
+  `VerticalMargin`.
+- The toy wakes itself. `Toy::Poll` compares the monitor of the Small Buffer, which a change of the
+  type and a new target of the argument bump. `OnPoll` compares the monitor of the shown Buffer, a
+  pointer that `Tick` takes from the target of the argument whenever that target changes, so that
+  polling needs no lock, no pointer traversal and no cast. `Tick` wakes the text field, marks it for
+  redrawing when the type changed, and reads `size` again from the Small Buffer, which it holds
+  already, without a `BufferGuard`; when that number changed, the shape of the toy and of the text
+  field is computed again. The constructor reads `size` first. A Buffer without a monitor gives a
+  null pointer; while such a Buffer is shown, `Tick` asks for the next frame.
+
+## Known limits
+
+- The Small Buffer sets `written` before it parses the text, so a text that changes nothing still
+  wakes the toys of the registers or encodes an Instruction again.
+- `Assembler::buffer_Impl::OnUnlock` wakes only the Registers in `Assembler::regs`, as
+  `RefreshState` does.
+- The printer shows `getImm()`, which keeps the form in which the value was typed: 255 typed as
+  `Unsigned` into the 8-bit immediate of `add rax, imm8` shows `255`, while the CPU adds -1.
+  `cycle_type` keeps the bits, so -1 typed as `Signed` and cycled to `Unsigned` shows `255` in the
+  field and `-1` in the printed text.
+- A free Small Buffer connected to the Buffer of an Instruction has `size` 8, so it shows and
+  writes all 8 bytes of the immediate, and a value larger than the immediate reaches `getImm()`,
+  of which the encoder writes only the low N bytes.
+- The Small Buffer shows only the lowest 8 bytes of a buffer. The type of the Small Buffer of a
+  Register is not saved.
+- No provider uses the notification Command.
+- The Assembler's buffer has no monitor, so a Small Buffer connected to it ticks in every frame.
+- A register write while the thread is in the prologue reaches only the registers that the prologue
+  has not loaded yet: the other registers are in the CPU already, and the epilogue writes them over
+  `regs`.
+- A change of the instruction while the thread is in the prologue or in the C++ code of `Execute`
+  does not move the thread, so a `Cancel` there does not end the execution.
+- A `Cancel` while the thread is held moves the thread to the epilogue and keeps it held. The
+  execution ends at the next call, which finds the thread in the epilogue.
+- `Pause` holds nothing while no code runs, and a call that finds the thread in the epilogue waits
+  for the end of the execution. An execution that starts after that and before the `unlock` of the
+  guard runs during the guard, and the `unlock` after a write replaces all of its registers with the
+  copy that `lock` read.
+- Two guards of the same Assembler on two threads do not exclude each other: the `unlock` of the
+  first releases the thread while the second guard exists, and the `unlock` of the second after a
+  write replaces the registers that the machine code produced in between.
+- The mutex is free while a call waits for the end of an execution, so another execution can start
+  before the call takes the mutex again; the call then also waits until that execution has ended.
+- `UpdateCode` stops and releases the thread with its own signal and context and does not test
+  whether the thread is held. On Windows the member `context` of a held thread then keeps the
+  instruction pointer from before `UpdateCode`, and the next call writes it back into the thread.
+- On Windows, a call uses the member `context` without testing whether `GetThreadContext`
+  succeeded; a failure is only appended to `status`.

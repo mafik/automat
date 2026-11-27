@@ -6,9 +6,10 @@
 #include <llvm/lib/Target/X86/X86Subtarget.h>
 
 #include "base.hpp"
+#include "buffer.hpp"
+#include "library_small_buffer.hpp"
 #include "machine_code.hpp"
 #include "textures.hpp"
-#include "ui_small_buffer_widget.hpp"
 
 namespace automat::library {
 
@@ -33,7 +34,7 @@ enum class Flag {
   SF,
 };
 
-struct Instruction : Object, Buffer {
+struct Instruction : Object {
   mc::Inst mc_inst;
   WeakPtr<Object> assembler_weak;
 
@@ -70,11 +71,19 @@ struct Instruction : Object, Buffer {
   std::unique_ptr<ui::Widget> OnMakeIcon(ui::Widget* parent);
   DEF_END(jump_arg);
 
+  DEF_INTERFACE(Instruction, Buffer, buffer, "Buffer")
+  Locked<Buffer> OnLock(Span<char>& bytes);
+  void OnUnlock(bool written);
+  std::atomic<uint32_t>* OnMonitor() { return &obj->monitor; }
+  DEF_END(buffer);
+
   static constexpr int SlotOf(const Interface::Table& table) {
-    return automat::SlotOf<run_tbl, assembler_arg_tbl, next_tbl, jump_arg_tbl>(table);
+    return automat::SlotOf<run_tbl, assembler_arg_tbl, next_tbl, jump_arg_tbl, buffer_tbl>(table);
   }
 
-  mutable HeapToC base_toc{4};
+  mutable HeapToC base_toc{5};
+
+  Owned<SmallBuffer> small_buffer{*this};
 
   Instruction();
   Instruction(const Instruction&);
@@ -89,13 +98,6 @@ struct Instruction : Object, Buffer {
 
   std::string_view Name() const override;
   Ptr<Object> Clone() const override;
-
-  Buffer::Type imm_type = Buffer::Type::Unsigned;
-
-  void BufferVisit(const BufferVisitor&) override;
-  Type GetBufferType() override { return imm_type; };
-  bool IsBufferTypeMutable() override { return true; }
-  void SetBufferType(Type new_type) override { imm_type = new_type; }
 
   struct Widget : Toy {
     constexpr static float kWidth = 63.5_mm;
@@ -125,7 +127,7 @@ struct Instruction : Object, Buffer {
     constexpr static float kYCenter = (kYMax + kYMin) / 2;
     constexpr static float kLineHeight = 11_mm;
 
-    std::unique_ptr<ui::SmallBufferWidget> imm_widget;
+    std::unique_ptr<SmallBufferToy> imm_toy;
     std::unique_ptr<ui::Widget> condition_code_widget;
     float scale = 1;
     llvm::SmallVector<Vec2, 10> token_position;
@@ -162,6 +164,7 @@ struct Instruction : Object, Buffer {
 
     std::string_view Name() const override { return "Instruction Widget"; }
     SkPath Shape() const override;
+    void OnPoll(time::Timer&) override;
     Tock Tick(time::Timer&) override;
     void Draw(SkCanvas&) const override;
     Vec2AndDir ArgStart(const Interface::Table&) override;

@@ -26,6 +26,7 @@ struct Buffer : Interface {
     // Meant to be used through `PollChanged`.
     std::atomic<uint32_t>* (*monitor)(Buffer) = nullptr;
     int changed_idx = 0;  // (optional) Command called after update
+    int address_space_idx = 0;
 
     constexpr Table(StrView name) : Interface::Table(Interface::kBuffer, name) {}
 
@@ -44,6 +45,8 @@ struct Buffer : Interface {
           return static_cast<ImplT&>(self).OnMonitor();
         };
       if constexpr (requires { ImplT::ChangedIdx(); }) changed_idx = ImplT::ChangedIdx();
+      if constexpr (requires { ImplT::AddressSpaceIdx(); })
+        address_space_idx = ImplT::AddressSpaceIdx();
     }
   };
 

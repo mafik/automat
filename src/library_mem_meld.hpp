@@ -4,8 +4,10 @@
 
 #include <thread>
 
+#include "address_space.hpp"
 #include "argument.hpp"
 #include "base.hpp"
+#include "buffer.hpp"
 #include "crop_tool.hpp"
 #include "library_process.hpp"
 #include "mem_meld.hpp"
@@ -44,7 +46,20 @@ struct MemMeld : Object {
   ui::Tock CropTickToy(CropView&, automat::Toy& cropped_toy, time::Timer&);
   DEF_END(croppable);
 
-  INTERFACES(process_tbl, start_tbl, croppable_tbl);
+  DEF_INTERFACE(MemMeld, Buffer, buffer, "Buffer")
+  static constexpr int AddressSpaceIdx() { return SlotOf(address_space_tbl); }
+  Locked<Buffer> OnLock(Span<char>& bytes) {
+    bytes = obj->mem_meld.Local();
+    return AcquireLocked(obj->buffer.Bind());
+  }
+  DEF_END(buffer);
+
+  DEF_INTERFACE(MemMeld, AddressSpace, address_space, "Address space")
+  Region OnFindLowerBound(uint64_t address);
+  Size OnQueryResidentPages(Span<char> bytes, Vec<uint8_t>& pages);
+  DEF_END(address_space);
+
+  INTERFACES(process_tbl, start_tbl, croppable_tbl, buffer_tbl, address_space_tbl);
 
   MemMeld() = default;
   MemMeld(const MemMeld&);

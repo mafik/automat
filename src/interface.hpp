@@ -76,6 +76,7 @@ struct Interface {
     kSyncable,
     kImageProvider,
     kBuffer,
+    kAddressSpace,
     kCroppable,
     kResizable,
     kStreamInput,

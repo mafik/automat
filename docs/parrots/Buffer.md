@@ -3,12 +3,13 @@
 ## Problem
 
 Many objects hold bytes that other objects want to see: a Register holds the value of a machine
-register, an Instruction holds its immediate operand, and a File holds the contents of a file. The
-observers (the Small Buffer) must read these bytes, sometimes write them, and learn when they change,
-without knowing which object provides them. The providers differ in what must happen around an
-access: the register lives in a machine code controller whose thread may be executing, the
-immediate lives inside an LLVM instruction that must be encoded again after a change, and a change
-of the contents of a File must reach the user's disk file and the picture of the File.
+register, an Instruction holds its immediate operand, a File holds the contents of a file, and a
+MemMeld holds a local view of the memory of another process. The observers (the Small Buffer) must
+read these bytes, sometimes write them, and learn when they change, without knowing which object
+provides them. The providers differ in what must happen around an access: the register lives in a
+machine code controller whose thread may be executing, the immediate lives inside an LLVM
+instruction that must be encoded again after a change, and a change of the contents of a File must
+reach the user's disk file and the picture of the File.
 
 ## Solution
 
@@ -16,12 +17,14 @@ of the contents of a File must reach the user's disk file and the picture of the
 contiguous run of bytes. The bytes are the provider's own storage, not a copy. An observer reads
 and writes through a `BufferGuard`. Change notification has
 three forms, and the provider chooses the one that fits it; an observer that polls needs one call,
-`Buffer::PollChanged`, for all of them.
+`Buffer::PollChanged`, for all of them. When the bytes lie in the memory of another process, the
+object also provides `AddressSpace`, which tells where each part of the bytes lies in that memory.
 
 ## The table
 
 `Buffer::Def` fills each entry of `Buffer::Table` from the implementer member of the same name
-(`OnLock`, `OnUnlock`, `kWritable`, `OnMonitor`, `ChangedIdx`) when the implementer has one.
+(`OnLock`, `OnUnlock`, `kWritable`, `OnMonitor`, `ChangedIdx`, `AddressSpaceIdx`) when the
+implementer has one.
 
 - `lock(bytes)` stops every writer of the bytes other than the caller, stores the bytes in `bytes`
   and returns the buffer that holds the lock as a `Locked<Buffer>`, which keeps its object alive.
@@ -40,6 +43,10 @@ three forms, and the provider chooses the one that fits it; an observer that pol
 - `changed_idx` is the slot in the provider's table of contents of a Command that the provider
   runs after a change, so that an observer can sync to it (`docs/parrots/Hooks.md`). Slots are
   numbered from 1, and 0 means that the provider has no such Command.
+- `address_space_idx` is the slot of the `AddressSpace` of the same object, and 0 when the object
+  has none. Slot indices are the way in which a table names another interface of its object (as
+  `Command::next_idx` and `OnOff::turn_on_idx` do), so the Buffer and the `AddressSpace` stay two
+  tables of two kinds.
 
 ## The guard
 
@@ -71,6 +78,39 @@ it always returns true, also when the provider has a notification Command, becau
 polls has no other way to see a change. The toys call it from `OnPoll` and wake themselves when it
 returns true. No object implements a notification Command, and nothing syncs to `changed_idx`
 automatically.
+
+## Address space
+
+The bytes of a MemMeld are one contiguous local view, but the memory that they show is scattered
+over the address space of the target process, and its parts lie in the view in the order in which
+they were allocated, not in the order of their addresses. `AddressSpace` (src/address_space.hpp,
+`Interface::kAddressSpace`) describes this placement. It is a separate interface and not a part of
+`Buffer`, so that a provider whose bytes are not memory of another process (a Register, an
+Instruction, a File) carries nothing of it, and an observer reads every Buffer the same way.
+
+`AddressSpace::Region` is one mapped part: `remote_address` in the target, `data`, a pointer into
+the bytes that `lock` of the Buffer of the same object returns, which is used while a guard of that
+Buffer exists, `size`, and the flags `writable` and `executable`.
+
+- `find_lower_bound(address)` returns the region that contains the address, or the next region
+  above it, or an empty region (`size` 0) when no region lies at or above the address. A walk over
+  all regions starts at 0 and asks again at the end of each answered region.
+- `query_resident_pages(bytes, pages)` resizes `pages` to the number of pages that `bytes` touches
+  (counted from the page that contains the first byte), stores 1 for each page that is present and
+  0 for each page that is not, and returns the page size, so that a reader can leave out the pages
+  that are not present (see below).
+
+`AddressSpaceOf(buffer)` returns the address space that `address_space_idx` of a Buffer names, or
+an empty binding when the index is 0. A reader asks it of the Buffer that it is connected to and
+not of `guard.buffer`, because a provider that passes its lock on may have an address space of its
+own. With an address space, an address of the target is the byte at
+`region.data + (address - region.remote_address)`; without one, the addresses of an observer are
+offsets into the bytes. A region counts only up to the end of `guard.bytes`, because a region that
+the target maps after `lock` can lie past the end of the bytes that `lock` returned.
+
+`writable` of a region states whether the target can write that memory, and `writable` of the
+Buffer states whether its bytes may be written at all. A writer that has an address space tests
+both.
 
 ## The providers
 
@@ -187,6 +227,34 @@ user's disk file (`FlushToFilesystem`) and decodes them again (`Analyze`), so th
 and the picture of the File follow the write. The monitor of the buffer is `contents_monitor`,
 which changes only when the bytes change, so observers of the bytes are not woken by other changes
 of the File.
+
+### MemMeld
+
+`library::MemMeld` (src/library_mem_meld.hpp) exposes `automat::MemMeld::Local()`, the whole local
+view of the target: the regions in the order of their allocation and the places of freed regions,
+which read as zeros (`docs/parrots/Mem Meld.md`). It takes no lock, because no lock in Automat can
+stop the target from writing, and returns its own buffer. It has no monitor, because the target
+writes at any time; its observers poll.
+
+Its `AddressSpace` answers the regions of the target from the region table of `automat::MemMeld`:
+`remote_address` is the remote address, `data` is the start of the local mirror of the region in the
+view, and `writable` and `executable` are the `PROT_WRITE` and `PROT_EXEC` bits of the protection of
+the mapping in the target. `query_resident_pages` calls `mincore` with `pages` as its result array,
+keeps the lowest bit of each byte, and returns the page size of the system; when `mincore` fails,
+every page is reported absent.
+
+## Memory of another process
+
+The bytes of a MemMeld are the local mirror. Every reader of them must handle three facts:
+
+- A read of a mirror page that the target never wrote allocates that page in the memfd of the
+  target, and a read of a page of a file mapping beyond the end of the file raises `SIGBUS`.
+- `mincore` reports whether a page lies in memory, not whether it lies within its file. For a file
+  that the calling user neither owns nor may write, `mincore` reports every mapped page as
+  resident, so a page beyond the end of such a file is not detected.
+- The target can unmap or truncate memory between a test of residency and the read, so a read can
+  still fault. A reader must catch the fault with `ERROR_RECOVERY_TRY`
+  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent.
 
 ## The Small Buffer
 

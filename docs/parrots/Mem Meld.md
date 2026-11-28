@@ -734,6 +734,13 @@ keeps the ends at least `kMinCropLength` apart on the shaft. The outline of each
 once with the handle, relative to its `origin`. The board orders the scissors above the shaft,
 because the shaft is itself a connection toy of the board (`docs/parrots/Boards.md`).
 
+### The buffer and the address space
+
+`library::MemMeld` exposes the local mirror through the interfaces `Buffer` and `AddressSpace`
+(`docs/parrots/Buffer.md`). The flag `writable` of a region states whether the target can write
+the memory, not whether the mirror can be written: the mirror of a memfd region is writable also
+where the target's protection is read-only.
+
 ### The shading
 
 - The light comes from the upper left (`kLight`) at every angle of the spear. The shading that

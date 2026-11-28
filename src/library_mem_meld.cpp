@@ -1176,6 +1176,34 @@ ui::Tock MemMeld::croppable_Impl::CropTickToy(CropView& view, automat::Toy& crop
   return ui::Tock::Shape;
 }
 
+AddressSpace::Region MemMeld::address_space_Impl::OnFindLowerBound(uint64_t address) {
+  automat::MemMeld::ReadGuard guard(obj->mem_meld);
+  const auto* region = guard.FindLowerBound(address);
+  if (region == nullptr) return {};
+  return {
+      .remote_address = region->remote,
+      .data = region->local.data(),
+      .size = region->Size(),
+      .writable = (region->prot & PROT_WRITE) != 0,
+      .executable = (region->prot & PROT_EXEC) != 0,
+  };
+}
+
+Size MemMeld::address_space_Impl::OnQueryResidentPages(Span<char> bytes, Vec<uint8_t>& pages) {
+  static const uintptr_t kPageSize = sysconf(_SC_PAGESIZE);
+  uintptr_t begin = reinterpret_cast<uintptr_t>(bytes.data()) & ~(kPageSize - 1);
+  uintptr_t end = reinterpret_cast<uintptr_t>(bytes.data() + bytes.size());
+  Size page_count = (end - begin + kPageSize - 1) / kPageSize;
+  pages.resize(page_count);
+  if (page_count == 0) return kPageSize;
+  if (mincore(reinterpret_cast<void*>(begin), end - begin, pages.data()) != 0) {
+    std::fill(pages.begin(), pages.end(), 0);
+    return kPageSize;
+  }
+  for (auto& page : pages) page &= 1;
+  return kPageSize;
+}
+
 std::unique_ptr<MemMeld::Toy> MemMeld::MakeToy(ui::Widget* parent) {
   return std::make_unique<MemMeldToy>(parent, *this);
 }

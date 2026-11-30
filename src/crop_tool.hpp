@@ -14,9 +14,10 @@ struct Croppable : Interface {
   struct Table : Interface::Table {
     static bool classof(const Interface::Table* i) { return i->kind == Interface::kCroppable; }
 
-    Ptr<Object> (*make_cropped)(Croppable) = nullptr;
+    Ptr<Object> (*make_cropped)(Croppable, float hue) = nullptr;
 
     static std::unique_ptr<Action> DefaultActivate(Span<Interface>, ui::Pointer&, Toy*);
+    static std::unique_ptr<ui::Widget> DefaultMakeIcon(Interface, ui::Widget* parent);
 
     constexpr Table(StrView name) : Interface::Table(Interface::kCroppable, name) {}
   };
@@ -33,11 +34,12 @@ struct Croppable : Interface {
     static constexpr Table MakeTable() {
       Table t(ImplT::kName);
       t.FillFrom<ImplT>();
-      if constexpr (requires(ImplT& i) { i.MakeCropped(); }) {
-        t.make_cropped = [](Croppable self) -> Ptr<Object> {
-          return static_cast<ImplT&>(self).MakeCropped();
+      if constexpr (requires(ImplT& i, float hue) { i.MakeCropped(hue); }) {
+        t.make_cropped = [](Croppable self, float hue) -> Ptr<Object> {
+          return static_cast<ImplT&>(self).MakeCropped(hue);
         };
         t.activate = &Table::DefaultActivate;
+        t.make_icon = &Table::DefaultMakeIcon;
       }
       return t;
     }

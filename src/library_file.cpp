@@ -582,15 +582,18 @@ static constinit Interface::Table kDragCropHandle = [] {
   return t;
 }();
 
-static Ptr<Object> MakeCroppedFile(Croppable target) {
+static Ptr<Object> MakeCroppedFile(Croppable target, float hue) {
   auto cropped = MAKE_PTR(File::Cropped);
+  cropped->hue = hue;
   cropped->scissors.Bind().Connect(target);
   return cropped;
 }
 
-Ptr<Object> File::croppable_Impl::MakeCropped() { return MakeCroppedFile(*this); }
+Ptr<Object> File::croppable_Impl::MakeCropped(float hue) { return MakeCroppedFile(*this, hue); }
 
-Ptr<Object> File::Cropped::croppable_Impl::MakeCropped() { return MakeCroppedFile(*this); }
+Ptr<Object> File::Cropped::croppable_Impl::MakeCropped(float hue) {
+  return MakeCroppedFile(*this, hue);
+}
 
 void File::Cropped::scissors_Impl::OnCanConnect(Interface end, Status& status) {
   if (end.table_ptr != &File::croppable_tbl && end.table_ptr != &File::Cropped::croppable_tbl) {

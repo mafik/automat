@@ -1057,15 +1057,20 @@ static void PlaceCropGizmos(CropScissors::Group& group, Interface::Table* option
   }
 }
 
-static Ptr<Object> MakeCroppedMemMeld(Croppable target) {
+static Ptr<Object> MakeCroppedMemMeld(Croppable target, float hue) {
   auto cropped = MAKE_PTR(MemMeld::Cropped);
+  cropped->hue = hue;
   cropped->scissors.Bind().Connect(target);
   return cropped;
 }
 
-Ptr<Object> MemMeld::croppable_Impl::MakeCropped() { return MakeCroppedMemMeld(*this); }
+Ptr<Object> MemMeld::croppable_Impl::MakeCropped(float hue) {
+  return MakeCroppedMemMeld(*this, hue);
+}
 
-Ptr<Object> MemMeld::Cropped::croppable_Impl::MakeCropped() { return MakeCroppedMemMeld(*this); }
+Ptr<Object> MemMeld::Cropped::croppable_Impl::MakeCropped(float hue) {
+  return MakeCroppedMemMeld(*this, hue);
+}
 
 void MemMeld::Cropped::scissors_Impl::OnCanConnect(Interface end, Status& status) {
   if (end.table_ptr != &MemMeld::croppable_tbl &&

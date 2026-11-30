@@ -81,7 +81,7 @@ struct File : Object {
   struct Cropped;
 
   DEF_INTERFACE(File, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped();
+  Ptr<Object> MakeCropped(float hue);
   DEF_END(croppable);
 
   DEF_INTERFACE(File, Buffer, buffer, "Buffer")
@@ -148,7 +148,7 @@ struct File::Cropped : Object {
   DEF_END(scissors);
 
   DEF_INTERFACE(Cropped, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped();
+  Ptr<Object> MakeCropped(float hue);
   DEF_END(croppable);
 
   INTERFACES(scissors_tbl, croppable_tbl);

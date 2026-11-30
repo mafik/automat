@@ -139,9 +139,8 @@ static const ScissorsPiece* ScissorsPieces() {
   return pieces;
 }
 
-void CropScissors::Draw(SkCanvas& canvas) const {
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.concat(BoxToScissors());
+static void DrawScissors(SkCanvas& canvas, float hue, SinCos turn, float opening,
+                         float halves_distance) {
   const ScissorsPiece* pieces = ScissorsPieces();
   static RasterPatch blade_patches[2];
   static RasterPatch grip_patches[2];
@@ -168,7 +167,7 @@ void CropScissors::Draw(SkCanvas& canvas) const {
     return paint;
   };
   static const SkPaint edge_paints[2] = {EdgePaint(pieces[0]), EdgePaint(pieces[1])};
-  SinCos box_light = kScissorsLight - (turn + turn_deflection.value);
+  SinCos box_light = kScissorsLight - turn;
   SkColor4f lit_color = CropColor(hue, kGripLightTone);
   SkColor4f shaded_color = CropColor(hue, kGripShadeTone);
   SkColor4f dark_color = CropColor(hue, kDarkTone);
@@ -184,7 +183,7 @@ void CropScissors::Draw(SkCanvas& canvas) const {
     for (int i = 0; i < 2; ++i) {
       const ScissorsPiece& piece = pieces[i];
       SinCos piece_turn =
-          SinCos::FromDegrees(-piece.side * opening.value * kScissorsOpenAngle.ToDegrees());
+          SinCos::FromDegrees(-piece.side * opening * kScissorsOpenAngle.ToDegrees());
       SinCos piece_light = box_light - piece_turn;
       Vec2 light = Vec2::Polar(piece_light, 1);
       canvas.save();
@@ -385,28 +384,34 @@ void CropScissors::Draw(SkCanvas& canvas) const {
       canvas.drawCircle(0, 0, kScissorsPivotRadius, shading);
     }
   };
-  float drawn_distance = halves_distance + halves_distance_deflection.value;
-  if (drawn_distance == 0) {
+  if (halves_distance == 0) {
     DrawPicture();
     return;
   }
   {  // Lower half
     canvas.save();
-    canvas.translate(0, -drawn_distance / 2);
+    canvas.translate(0, -halves_distance / 2);
     canvas.clipRect(Rect(-kScissorsExtent, -kScissorsExtent, kScissorsExtent, 0), true);
     DrawPicture();
     canvas.restore();
   }
   {  // Upper half
     canvas.save();
-    canvas.translate(0, drawn_distance / 2);
+    canvas.translate(0, halves_distance / 2);
     canvas.clipRect(Rect(-kScissorsExtent, 0, kScissorsExtent, kScissorsExtent), true);
     DrawPicture();
     canvas.restore();
   }
 }
 
-SkPath CropScissors::Shape() const {
+void CropScissors::Draw(SkCanvas& canvas) const {
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.concat(BoxToScissors());
+  DrawScissors(canvas, hue, turn + turn_deflection.value, opening.value,
+               halves_distance + halves_distance_deflection.value);
+}
+
+static SkPath ScissorsOutline(float opening, float halves_distance) {
   struct PolarOutline {
     float radius[360];
   };
@@ -447,8 +452,7 @@ SkPath CropScissors::Shape() const {
     return polar_outline.radius[index % 360] * (1 - fraction) +
            polar_outline.radius[(index + 1) % 360] * fraction;
   };
-  float blade_turn = opening.value * kScissorsOpenAngle.ToDegrees();
-  float drawn_distance = halves_distance + halves_distance_deflection.value;
+  float blade_turn = opening * kScissorsOpenAngle.ToDegrees();
   SkPathBuilder builder;
   for (float half : {1.f, -1.f}) {
     for (int degree = 0; degree <= 180; ++degree) {
@@ -456,7 +460,7 @@ SkPath CropScissors::Shape() const {
       float radius =
           std::max({Radius(angle + blade_turn), Radius(blade_turn - angle), kScissorsPivotRadius});
       Vec2 point =
-          Vec2::Polar(SinCos::FromDegrees(angle), radius) + Vec2(0, half * drawn_distance / 2);
+          Vec2::Polar(SinCos::FromDegrees(angle), radius) + Vec2(0, half * halves_distance / 2);
       if (degree == 0) {
         builder.moveTo(point);
       } else {
@@ -465,9 +469,35 @@ SkPath CropScissors::Shape() const {
     }
     builder.close();
   }
-  SkMatrix box_to_scissors = BoxToScissors();
-  return builder.detach(&box_to_scissors);
+  return builder.detach();
 }
+
+SkPath CropScissors::Shape() const {
+  return ScissorsOutline(opening.value, halves_distance + halves_distance_deflection.value)
+      .makeTransform(BoxToScissors());
+}
+
+struct ScissorsIcon : Toy {
+  float hue = RandomCropHue();
+
+  ScissorsIcon(ui::Widget* parent, Interface croppable)
+      : Toy(parent, *croppable.object_ptr, croppable.table_ptr, croppable.object_ptr->monitor) {}
+
+  static SkMatrix BoxToIcon() {
+    return SkMatrix::Translate(kScissorsHomePivot.x, kScissorsHomePivot.y)
+        .preConcat(kScissorsHomeTurn.ToMatrix());
+  }
+
+  SkPath Shape() const override { return ScissorsOutline(0, 0).makeTransform(BoxToIcon()); }
+
+  Optional<Rect> DrawBounds() const override { return Rect(shape.getBounds()).Outset(1_mm); }
+
+  void Draw(SkCanvas& canvas) const override {
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.concat(BoxToIcon());
+    DrawScissors(canvas, hue, kScissorsHomeTurn, 0, 0);
+  }
+};
 
 static uint32_t SumOfTargetMonitors(Object& cropped) {
   uint32_t sum = 0;
@@ -937,7 +967,9 @@ struct DragScissorsAction : Action {
 };
 
 CropScissors::CropScissors(ui::Widget* parent, Scissors scissors)
-    : ArgumentToy(parent, *scissors.object_ptr, *scissors.table), turn(kScissorsHomeTurn) {
+    : ArgumentToy(parent, *scissors.object_ptr, *scissors.table),
+      pivot(kScissorsHomePivot),
+      turn(kScissorsHomeTurn) {
   local_to_parent_weight = 0;
 }
 
@@ -946,10 +978,28 @@ std::unique_ptr<Action> Croppable::Table::DefaultActivate(Span<Interface> chain,
   if (toy == nullptr) return nullptr;
   auto croppable = cast<Croppable>(chain.back());
   if (!croppable.table->make_cropped) return nullptr;
-  auto cropped = croppable.table->make_cropped(croppable);
+  auto* icon = dynamic_cast<ScissorsIcon*>(toy);
+  auto cropped = croppable.table->make_cropped(croppable, icon ? icon->hue : RandomCropHue());
   if (!cropped) return nullptr;
   auto cropped_toy = cropped->MakeToy(toy);
-  return DragNew(pointer, std::move(cropped), std::move(cropped_toy));
+  if (icon == nullptr) return DragNew(pointer, std::move(cropped), std::move(cropped_toy));
+  auto scissors = cropped->Find<Scissors>();
+  auto scissors_toy = scissors.MakeToy(icon);
+  auto& crop_scissors = static_cast<CropScissors&>(*scissors_toy);
+  crop_scissors.base_source = cropped_toy.get();
+  auto drag = DragNew(pointer, std::move(cropped), std::move(cropped_toy));
+  auto* board_widget = BoardOrNull(*crop_scissors.base_source);
+  auto board = board_widget ? board_widget->LockBoard() : nullptr;
+  if (board && board->LocationOrNull(*croppable.object_ptr)) {
+    crop_scissors.Reparent(*board_widget);
+    board_widget->toys.Insert(scissors, std::move(scissors_toy));
+  }
+  return drag;
+}
+
+std::unique_ptr<ui::Widget> Croppable::Table::DefaultMakeIcon(Interface croppable,
+                                                              ui::Widget* parent) {
+  return std::make_unique<ScissorsIcon>(parent, croppable);
 }
 
 std::unique_ptr<Action> Scissors::Table::DefaultActivate(Span<Interface>, ui::Pointer& pointer,
@@ -965,11 +1015,15 @@ CropScissors::Group* CropScissors::FindGroup(const Linked<Croppable>& croppable)
   return nullptr;
 }
 
+static bool StartsSettled(const CropScissors& scissors) {
+  return scissors.last_tick == time::SteadyPoint::min() && !scissors.base_source;
+}
+
 CropScissors::Group& CropScissors::FindOrMakeGroup(const Linked<Croppable>& croppable) {
   if (Group* group = FindGroup(croppable)) return *group;
   Group& group = groups.emplace_back();
   group.croppable = croppable;
-  group.unfolding.value = last_tick == time::SteadyPoint::min() ? 1 : 0;
+  group.unfolding.value = StartsSettled(*this) ? 1 : 0;
   return group;
 }
 
@@ -1079,7 +1133,7 @@ ui::Tock CropScissors::Tick(time::Timer& timer) {
     new_scale = 1;
     new_elevation = kHeldElevation;
   }
-  bool first_tick = last_tick == time::SteadyPoint::min();
+  bool starts_settled = StartsSettled(*this);
   box.reset();
   Linked<Croppable> current;
   {  // Current group
@@ -1103,10 +1157,10 @@ ui::Tock CropScissors::Tick(time::Timer& timer) {
   }
   std::erase_if(groups, [](const Group& group) { return group.gizmos.empty(); });
 
-  if (first_tick) opening.value = box ? 1 : 0;
+  if (starts_settled) opening.value = box ? 1 : 0;
   {  // Base and remainder of the pose
     float new_halves_distance = box ? box->size.y : 0;
-    if (source != base_source && !first_tick) {
+    if (source != base_source && !starts_settled) {
       pivot_deflection.value += pivot - new_pivot;
       pivot_deflection.velocity = {};
       turn_deflection.value = turn_deflection.value + (turn - new_turn);

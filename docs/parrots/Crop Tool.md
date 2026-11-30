@@ -9,10 +9,13 @@ too, so cropped objects can form a chain.
 
 ## The tool for the user
 
-The menus of a File and of a MemMeld, and the menu of a cropped object, offer `Crop` on the west.
-Choosing it drags out a new cropped object whose scissors are already connected to the object of
-the menu, with the whole toy selected. The random hue of the cropped object colors its scissors,
-its fabric and its gizmos as one tool. Grabbed scissors leave their home on the cropped toy,
+The menus of a File and of a MemMeld, and the menu of a cropped object, offer `Crop` on the west,
+shown as closed scissors in a random hue. Choosing it drags out a new cropped object of that hue
+whose scissors are already connected to the object of the menu, with the whole toy selected. The
+cropped toy starts at the icon and follows the pointer, and the scissors fly from the icon onto the
+object of the menu, where they turn, open and split while the Crop Box unfolds. The hue of the
+cropped object colors its scissors, its fabric and its gizmos as one tool. Grabbed scissors leave
+their home on the cropped toy,
 connect over a Croppable toy (on a spear: over its shaft), open and split, and a Crop Box with
 handles unfolds around the touch point. Scissors dragged off the toy return home while the box
 folds where it was. A drag of the scissors on one board moves the box of the same cropped object on
@@ -33,9 +36,19 @@ the tool would never become idle.
 ## Croppable and Scissors
 
 `Croppable::Table` has one entry of its own, `make_cropped`, filled from `MakeCropped` of the
-implementer. It returns a new cropped object whose scissors are connected to this Croppable. An
-implementer with `MakeCropped` also gets an `activate` that makes a new cropped object, makes its
-toy under the toy of the menu and drags both out with `DragNew` (src/object_source.hpp).
+implementer. It returns a new cropped object with the given hue whose scissors are connected to this
+Croppable. An implementer with `MakeCropped` also gets a `make_icon` and an `activate`. `make_icon`
+returns a `ScissorsIcon`, a toy of the Croppable that draws closed scissors in a random hue at their
+home pose with the drawing of the scissors toy (`DrawScissors`). The bubble menu passes an icon that
+is a toy to `activate` (`MenuWidget::Activate`, src/menu.cpp), so `activate` receives the icon. It
+makes a cropped object with the hue of the icon and makes the cropped toy and the scissors toy under
+the icon, so both start at the pose of the icon. `DragNew` (src/object_source.hpp) gives the cropped
+object to the board under the pointer. When that board also owns the Croppable, which is the
+condition under which `BoardWidget::Tick` shows the connection, `activate` moves the scissors toy
+into the scope of that board (`ToyScope::Insert`), where `BoardWidget::Tick` finds it as the toy of
+the connection. Otherwise the scissors toy is destroyed, and a board that shows the connection later
+makes a new one. An `activate` that receives another toy makes the cropped object with a random hue
+and its toy under that toy, and leaves the scissors toy to the board.
 
 `Scissors` is a sub-kind of `InterfaceArgument<Croppable>` (`Interface::kScissors`). Its table sets
 the entries that every scissors argument shares: the cursor `Grab` and an `activate` that starts
@@ -101,8 +114,9 @@ of the cropped object is woken by the monitor and animates.
 
 `CropScissors::groups` holds one group per Croppable (`Group::croppable`). Only `UnfoldGroup` makes
 a group (`FindOrMakeGroup`), because the apparent value starts with the gizmos; `MoveCrop` and the
-handle drags use `FindGroup`. A new group starts folded, except before the first `Tick` of the
-scissors toy, so a loaded connection shows no unfolding. The group of the target is the current one
+handle drags use `FindGroup`. A new group starts folded, except in the first `Tick` of a scissors
+toy that has no base yet (`StartsSettled`), so a loaded connection shows no unfolding, while the box
+of scissors made by the Crop option unfolds. The group of the target is the current one
 when its `UnfoldGroup` assigned a box. Every other group gets `FoldGroup`, also when its Croppable
 is deleted, and groups without gizmos are erased. Scissors swung across several toys fold several
 boxes while the new one unfolds, and scissors that return to a box that is still folding unfold it
@@ -161,7 +175,11 @@ The scissors are the toy of the `scissors` argument of a cropped object, a `File
 `CroppedToy`. The pose (pivot, turn, scale), the distance between the halves and the elevation are
 each a base plus a remainder, as in `SyncBelt` (src/sync.cpp). The base of the pose is the box, else
 the pointer with a horizontal turn, else the home; when the widget that gives it (`base_source`)
-changes, the remainders take up the difference. The base of the distance between the halves is the
+changes, the remainders take up the difference. A scissors toy that a board makes has no
+`base_source` before its first `Tick`, which places it at its base with the blades open over a box
+and closed elsewhere. A scissors toy made by the Crop option starts at the home pose on the new
+cropped toy, which is the pose of the icon, and its `base_source` is the cropped toy, so its first
+`Tick` lets the remainders take up the difference to the box. The base of the distance between the halves is the
 drawn height of the box; each half is clipped to its half of the picture, so a box of any height
 shows each half outside it. The base of the elevation lies 1 mm above the toy under the scissors, or
 5 mm while a pointer holds them, because the renderer measures a shadow from the elevations of the
@@ -197,8 +215,11 @@ and `AddressSpace` clipped to the composed range of the chain (`docs/parrots/Buf
 
 ## Look
 
-The colors share one HSV hue (`CropColor`): the hue of the cropped object, chosen at random when
-the object is made (`RandomCropHue`) and saved with it. The outline of the Crop Box is a white
+The colors share one HSV hue (`CropColor`): the hue of the cropped object, saved with it. The hue is
+chosen at random (`RandomCropHue`) when the scissors icon of a menu is made, and the icon gives it
+to the cropped object that it makes, so the scissors keep their color when they leave the menu. A
+cropped object made in another way (a copy, a prototype, an activation without the icon) gets a
+random hue of its own. The outline of the Crop Box is a white
 hairline with dashes of the tool's color, so it is seen on light and dark content. The light comes
 from the upper left at every pose: shading that does not depend on it is cached (`RasterPatch`),
 and the gradients that depend on it turn with each part; a handle uses the turn of its own

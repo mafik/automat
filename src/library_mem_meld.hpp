@@ -36,7 +36,7 @@ struct MemMeld : Object {
   struct Cropped;
 
   DEF_INTERFACE(MemMeld, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped();
+  Ptr<Object> MakeCropped(float hue);
   DEF_END(croppable);
 
   DEF_INTERFACE(MemMeld, Buffer, buffer, "Buffer")
@@ -81,7 +81,7 @@ struct MemMeld::Cropped : Object {
   DEF_END(scissors);
 
   DEF_INTERFACE(Cropped, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped();
+  Ptr<Object> MakeCropped(float hue);
   DEF_END(croppable);
 
   DEF_INTERFACE(Cropped, Buffer, buffer, "Buffer")

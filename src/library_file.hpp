@@ -81,7 +81,7 @@ struct File : Object {
   struct Cropped;
 
   DEF_INTERFACE(File, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped(float hue);
+  Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
   DEF_INTERFACE(File, Buffer, buffer, "Buffer")
@@ -140,7 +140,6 @@ struct File : Object {
 struct File::Cropped : Object {
   mutable std::mutex mutex;
   Rect rect = Rect(0, 0, 1, 1);
-  float hue = RandomCropHue();
 
   DEF_INTERFACE(Cropped, Scissors, scissors, "Scissors")
   void OnCanConnect(Interface end, Status&);
@@ -148,7 +147,7 @@ struct File::Cropped : Object {
   DEF_END(scissors);
 
   DEF_INTERFACE(Cropped, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped(float hue);
+  Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
   INTERFACES(scissors_tbl, croppable_tbl);

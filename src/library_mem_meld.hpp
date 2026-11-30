@@ -36,7 +36,7 @@ struct MemMeld : Object {
   struct Cropped;
 
   DEF_INTERFACE(MemMeld, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped(float hue);
+  Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
   DEF_INTERFACE(MemMeld, Buffer, buffer, "Buffer")
@@ -73,7 +73,6 @@ struct MemMeld : Object {
 struct MemMeld::Cropped : Object {
   mutable std::mutex mutex;
   AddressRange range = {0, UINT64_MAX};
-  float hue = RandomCropHue();
 
   DEF_INTERFACE(Cropped, Scissors, scissors, "Scissors")
   void OnCanConnect(Interface end, Status&);
@@ -81,7 +80,7 @@ struct MemMeld::Cropped : Object {
   DEF_END(scissors);
 
   DEF_INTERFACE(Cropped, Croppable, croppable, "Crop")
-  Ptr<Object> MakeCropped(float hue);
+  Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
   DEF_INTERFACE(Cropped, Buffer, buffer, "Buffer")

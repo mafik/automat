@@ -1057,20 +1057,15 @@ static void PlaceCropGizmos(CropScissors::Group& group, Interface::Table* option
   }
 }
 
-static Ptr<Object> MakeCroppedMemMeld(Croppable target, float hue) {
+static Ptr<Object> MakeCroppedMemMeld(Croppable target) {
   auto cropped = MAKE_PTR(MemMeld::Cropped);
-  cropped->hue = hue;
   cropped->scissors.Bind().Connect(target);
   return cropped;
 }
 
-Ptr<Object> MemMeld::croppable_Impl::MakeCropped(float hue) {
-  return MakeCroppedMemMeld(*this, hue);
-}
+Ptr<Object> MemMeld::croppable_Impl::MakeCropped() { return MakeCroppedMemMeld(*this); }
 
-Ptr<Object> MemMeld::Cropped::croppable_Impl::MakeCropped(float hue) {
-  return MakeCroppedMemMeld(*this, hue);
-}
+Ptr<Object> MemMeld::Cropped::croppable_Impl::MakeCropped() { return MakeCroppedMemMeld(*this); }
 
 void MemMeld::Cropped::scissors_Impl::OnCanConnect(Interface end, Status& status) {
   if (end.table_ptr != &MemMeld::croppable_tbl &&
@@ -1194,8 +1189,7 @@ Ptr<Object> MemMeld::Cropped::Clone() const {
 }
 
 struct CroppedMemMeldToy : CroppedToy {
-  CroppedMemMeldToy(ui::Widget* parent, MemMeld::Cropped& cropped)
-      : CroppedToy(parent, cropped, cropped.hue) {
+  CroppedMemMeldToy(ui::Widget* parent, MemMeld::Cropped& cropped) : CroppedToy(parent, cropped) {
     inner = std::make_unique<MemMeldToy>(this, cropped);
   }
 
@@ -1213,7 +1207,7 @@ void MemMeld::Cropped::SerializeState(ObjectSerializer& writer) const {
     saved = range;
   }
   writer.Key("hue");
-  writer.Double(hue);
+  writer.Double(scissors.hue);
   writer.Key("range");
   writer.StartArray();
   writer.Uint64(saved.begin);
@@ -1224,7 +1218,7 @@ void MemMeld::Cropped::SerializeState(ObjectSerializer& writer) const {
 bool MemMeld::Cropped::DeserializeKey(ObjectDeserializer& d, StrView key) {
   if (key == "hue") {
     Status status;
-    d.Get(hue, status);
+    d.Get(scissors.hue, status);
     if (!OK(status)) ReportError(status.ToStr());
     return true;
   }

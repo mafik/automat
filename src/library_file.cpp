@@ -582,18 +582,15 @@ static constinit Interface::Table kDragCropHandle = [] {
   return t;
 }();
 
-static Ptr<Object> MakeCroppedFile(Croppable target, float hue) {
+static Ptr<Object> MakeCroppedFile(Croppable target) {
   auto cropped = MAKE_PTR(File::Cropped);
-  cropped->hue = hue;
   cropped->scissors.Bind().Connect(target);
   return cropped;
 }
 
-Ptr<Object> File::croppable_Impl::MakeCropped(float hue) { return MakeCroppedFile(*this, hue); }
+Ptr<Object> File::croppable_Impl::MakeCropped() { return MakeCroppedFile(*this); }
 
-Ptr<Object> File::Cropped::croppable_Impl::MakeCropped(float hue) {
-  return MakeCroppedFile(*this, hue);
-}
+Ptr<Object> File::Cropped::croppable_Impl::MakeCropped() { return MakeCroppedFile(*this); }
 
 void File::Cropped::scissors_Impl::OnCanConnect(Interface end, Status& status) {
   if (end.table_ptr != &File::croppable_tbl && end.table_ptr != &File::Cropped::croppable_tbl) {
@@ -699,8 +696,7 @@ Ptr<Object> File::Cropped::Clone() const {
 }
 
 struct CroppedFileToy : CroppedToy {
-  CroppedFileToy(ui::Widget* parent, File::Cropped& cropped)
-      : CroppedToy(parent, cropped, cropped.hue) {
+  CroppedFileToy(ui::Widget* parent, File::Cropped& cropped) : CroppedToy(parent, cropped) {
     inner = std::make_unique<FileToy>(this, cropped);
   }
 
@@ -718,7 +714,7 @@ void File::Cropped::SerializeState(ObjectSerializer& writer) const {
     saved = rect;
   }
   writer.Key("hue");
-  writer.Double(hue);
+  writer.Double(scissors.hue);
   writer.Key("rect");
   writer.StartArray();
   writer.Double(saved.left);
@@ -731,7 +727,7 @@ void File::Cropped::SerializeState(ObjectSerializer& writer) const {
 bool File::Cropped::DeserializeKey(ObjectDeserializer& d, StrView key) {
   if (key == "hue") {
     Status status;
-    d.Get(hue, status);
+    d.Get(scissors.hue, status);
     if (!OK(status)) ReportError(status.ToStr());
     return true;
   }

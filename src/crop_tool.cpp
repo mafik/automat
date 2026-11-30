@@ -521,8 +521,8 @@ static Toy* TargetToy(CropScissors& scissors, Interface target) {
 
 float RandomCropHue() { return XorShift32::MakeFromCurrentTime().RollFloat(0, 360); }
 
-CroppedToy::CroppedToy(ui::Widget* parent, Object& cropped, float hue)
-    : ObjectToy(parent, cropped), hue(hue) {}
+CroppedToy::CroppedToy(ui::Widget* parent, Object& cropped)
+    : ObjectToy(parent, cropped), hue(cropped.Find<Scissors>().state->hue) {}
 
 static ArcLine FabricOutline(const CroppedToy& toy) {
   SkPath inside = toy.inner
@@ -968,6 +968,7 @@ struct DragScissorsAction : Action {
 
 CropScissors::CropScissors(ui::Widget* parent, Scissors scissors)
     : ArgumentToy(parent, *scissors.object_ptr, *scissors.table),
+      hue(scissors.state->hue),
       pivot(kScissorsHomePivot),
       turn(kScissorsHomeTurn) {
   local_to_parent_weight = 0;
@@ -979,11 +980,12 @@ std::unique_ptr<Action> Croppable::Table::DefaultActivate(Span<Interface> chain,
   auto croppable = cast<Croppable>(chain.back());
   if (!croppable.table->make_cropped) return nullptr;
   auto* icon = dynamic_cast<ScissorsIcon*>(toy);
-  auto cropped = croppable.table->make_cropped(croppable, icon ? icon->hue : RandomCropHue());
+  auto cropped = croppable.table->make_cropped(croppable);
   if (!cropped) return nullptr;
+  auto scissors = cropped->Find<Scissors>();
+  if (icon) scissors.state->hue = icon->hue;
   auto cropped_toy = cropped->MakeToy(toy);
   if (icon == nullptr) return DragNew(pointer, std::move(cropped), std::move(cropped_toy));
-  auto scissors = cropped->Find<Scissors>();
   auto scissors_toy = scissors.MakeToy(icon);
   auto& crop_scissors = static_cast<CropScissors&>(*scissors_toy);
   crop_scissors.base_source = cropped_toy.get();
@@ -1110,12 +1112,13 @@ void CropScissors::OnPoll(time::Timer& timer) {
 }
 
 ui::Tock CropScissors::Tick(time::Timer& timer) {
-  auto cropped = LockOwner<Object>();
-  if (!cropped) return {};
-  cropped_toy = dynamic_cast<ObjectToy*>(ToyScope().FindOrNull(*cropped));
+  auto scissors_arg = LockBind<Scissors>();
+  if (!scissors_arg) return {};
+  Object& cropped = *scissors_arg.object_ptr;
+  cropped_toy = dynamic_cast<ObjectToy*>(ToyScope().FindOrNull(cropped));
   if (!cropped_toy) return {};
   alpha = cropped_toy->parent ? cropped_toy->parent->alpha : 1;
-  if (auto* fabric = dynamic_cast<CroppedToy*>(cropped_toy.Get())) hue = fabric->hue;
+  hue = scissors_arg.state->hue;
   Tock tock = Tock::Shape;
 
   ui::Widget* source = cropped_toy.Get();
@@ -1137,10 +1140,9 @@ ui::Tock CropScissors::Tick(time::Timer& timer) {
   box.reset();
   Linked<Croppable> current;
   {  // Current group
-    auto scissors_arg = LockBind<Scissors>();
-    auto target = scissors_arg ? scissors_arg.FindInterface() : Locked<Croppable>();
+    auto target = scissors_arg.FindInterface();
     if (Toy* target_toy = target ? TargetToy(*this, target) : nullptr) {
-      tock |= UnfoldGroup(target, *cropped, *target_toy, timer);
+      tock |= UnfoldGroup(target, cropped, *target_toy, timer);
       if (box) {
         current = target;
         source = target_toy;

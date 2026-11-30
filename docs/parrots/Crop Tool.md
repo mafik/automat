@@ -36,24 +36,27 @@ the tool would never become idle.
 ## Croppable and Scissors
 
 `Croppable::Table` has one entry of its own, `make_cropped`, filled from `MakeCropped` of the
-implementer. It returns a new cropped object with the given hue whose scissors are connected to this
-Croppable. An implementer with `MakeCropped` also gets a `make_icon` and an `activate`. `make_icon`
-returns a `ScissorsIcon`, a toy of the Croppable that draws closed scissors in a random hue at their
-home pose with the drawing of the scissors toy (`DrawScissors`). The bubble menu passes an icon that
-is a toy to `activate` (`MenuWidget::Activate`, src/menu.cpp), so `activate` receives the icon. It
-makes a cropped object with the hue of the icon and makes the cropped toy and the scissors toy under
-the icon, so both start at the pose of the icon. `DragNew` (src/object_source.hpp) gives the cropped
-object to the board under the pointer. When that board also owns the Croppable, which is the
-condition under which `BoardWidget::Tick` shows the connection, `activate` moves the scissors toy
-into the scope of that board (`ToyScope::Insert`), where `BoardWidget::Tick` finds it as the toy of
-the connection. Otherwise the scissors toy is destroyed, and a board that shows the connection later
-makes a new one. An `activate` that receives another toy makes the cropped object with a random hue
-and its toy under that toy, and leaves the scissors toy to the board.
+implementer. It returns a new cropped object whose scissors are connected to this Croppable. An
+implementer with `MakeCropped` also gets a `make_icon` and an `activate`. `make_icon` returns a
+`ScissorsIcon`, a toy of the Croppable that draws closed scissors in a random hue at their home pose
+with the drawing of the scissors toy (`DrawScissors`). The bubble menu passes an icon that is a toy
+to `activate` (`MenuWidget::Activate`, src/menu.cpp), so `activate` receives the icon. It makes a
+cropped object and writes the hue of the icon into the state of its scissors, then makes the cropped
+toy and the scissors toy under the icon, so both start at the pose and in the hue of the icon.
+`DragNew` (src/object_source.hpp) gives the cropped object to the board under the pointer. When that
+board also owns the Croppable, which is the condition under which `BoardWidget::Tick` shows the
+connection, `activate` moves the scissors toy into the scope of that board (`ToyScope::Insert`),
+where `BoardWidget::Tick` finds it as the toy of the connection. Otherwise the scissors toy is
+destroyed, and a board that shows the connection later makes a new one. An `activate` that receives
+another toy makes the cropped object with a random hue and its toy under that toy, and leaves the
+scissors toy to the board.
 
 `Scissors` is a sub-kind of `InterfaceArgument<Croppable>` (`Interface::kScissors`). Its table sets
 the entries that every scissors argument shares: the cursor `Grab` and an `activate` that starts
-`DragScissorsAction` on the scissors toy (`Scissors::Table::DefaultActivate`). A cropped object
-declares its `scissors` with `OnCanConnect` and `OnMakeToy` only.
+`DragScissorsAction` on the scissors toy (`Scissors::Table::DefaultActivate`). Its state
+(`Scissors::State`) holds the target and the hue of the tool, so `CropScissors` and `CroppedToy`
+read the hue of every kind of cropped object through the argument. A cropped object declares its
+`scissors` with `OnCanConnect` and `OnMakeToy` only.
 
 ## The methods of CropScissors
 
@@ -79,7 +82,7 @@ object of the scissors. `FileCropScissors` (src/library_file.cpp) works with a `
 
 ## The cropped objects
 
-A cropped object holds its parameters, a `mutex` that guards them, and `hue`. Its `scissors` is a
+A cropped object holds its parameters and a `mutex` that guards them. Its `scissors` is a
 `Scissors` argument whose `OnCanConnect` accepts only the Croppable of its own kind (a File or a
 cropped File; a MemMeld or a cropped MemMeld) and refuses a chain that leads back to the object
 itself. The methods of each `CropScissors` subclass read the cropped object's parameters with a
@@ -159,38 +162,39 @@ first crop. Scissors that no board holds find no target. A release keeps the con
 
 `CroppedToy` is the toy of every cropped object. It holds the inner toy, a `FileToy` or a
 `MemMeldToy` owned by the cropped object, and draws the fabric and its stitches around the shape of
-the inner toy, in the hue of the object. `CroppedFileToy` and `CroppedMemMeldToy` (in the library
-files) make the inner toy and override `UpdateInner`, which composes the crop of the chain into the
-inner toy (`FileToy::Pull`, `MemMeldToy::UpdateCrop`); `CroppedToy::Tick` calls it before it
-measures the inner toy, so the fabric follows a changed crop in the same frame. A `MemMeldToy` of a
-cropped object makes its own shaft for the MemMeld at the end of the chain and makes it again when
-that MemMeld changes; no board holds that shaft. The inner toy lies 0.3 mm above the fabric, its
-pointer events go to the `CroppedToy`, and the menu of the `CroppedToy` offers `Crop` for a chain.
+the inner toy, in the hue of the scissors of the object. `CroppedFileToy` and `CroppedMemMeldToy`
+(in the library files) make the inner toy and override `UpdateInner`, which composes the crop of the
+chain into the inner toy (`FileToy::Pull`, `MemMeldToy::UpdateCrop`); `CroppedToy::Tick` calls it
+before it measures the inner toy, so the fabric follows a changed crop in the same frame. A
+`MemMeldToy` of a cropped object makes its own shaft for the MemMeld at the end of the chain and
+makes it again when that MemMeld changes; no board holds that shaft. The inner toy lies 0.3 mm above
+the fabric, its pointer events go to the `CroppedToy`, and the menu of the `CroppedToy` offers
+`Crop` for a chain.
 
 ## The scissors toy
 
 The scissors are the toy of the `scissors` argument of a cropped object, a `FileCropScissors` or a
 `MemMeldCropScissors` made by `OnMakeToy`, and held by the scope of the board like a cable
-(`docs/parrots/Boards.md`). Their home lies on the cropped toy, and their hue is the hue of the
-`CroppedToy`. The pose (pivot, turn, scale), the distance between the halves and the elevation are
-each a base plus a remainder, as in `SyncBelt` (src/sync.cpp). The base of the pose is the box, else
-the pointer with a horizontal turn, else the home; when the widget that gives it (`base_source`)
-changes, the remainders take up the difference. A scissors toy that a board makes has no
-`base_source` before its first `Tick`, which places it at its base with the blades open over a box
-and closed elsewhere. A scissors toy made by the Crop option starts at the home pose on the new
-cropped toy, which is the pose of the icon, and its `base_source` is the cropped toy, so its first
-`Tick` lets the remainders take up the difference to the box. The base of the distance between the halves is the
-drawn height of the box; each half is clipped to its half of the picture, so a box of any height
-shows each half outside it. The base of the elevation lies 1 mm above the toy under the scissors, or
-5 mm while a pointer holds them, because the renderer measures a shadow from the elevations of the
-widgets in one texture (`RenderHeightMap` in src/renderer.cpp). The scissors and the gizmos have
-`local_to_parent_weight` 0, and the scissors have a texture anchor at the drawn pivot only while a
-pointer holds them or drags the toy that gives their base, computed as `EndpointAnchor`
-(src/ui_connection_widget.cpp) computes the end of a connection. A press on the scissors moves the
-location of the cropped object to the top of its board (`Board::MoveToTop`). The board orders a
-connection toy above the higher of the locations at its ends and above the widget that `FindWidget`
-returns at its end when that widget is a child of the board, so the scissors lie above every object
-and above the shaft that they crop.
+(`docs/parrots/Boards.md`). Their home lies on the cropped toy, and they read their hue from the
+state of their argument, as the `CroppedToy` does. The pose (pivot, turn, scale), the distance
+between the halves and the elevation are each a base plus a remainder, as in `SyncBelt`
+(src/sync.cpp). The base of the pose is the box, else the pointer with a horizontal turn, else the
+home; when the widget that gives it (`base_source`) changes, the remainders take up the difference.
+A scissors toy that a board makes has no `base_source` before its first `Tick`, which places it at
+its base with the blades open over a box and closed elsewhere. A scissors toy made by the Crop
+option starts at the home pose on the new cropped toy, which is the pose of the icon, and its
+`base_source` is the cropped toy, so its first `Tick` lets the remainders take up the difference to
+the box. The base of the distance between the halves is the drawn height of the box; each half is
+clipped to its half of the picture, so a box of any height shows each half outside it. The base of
+the elevation lies 1 mm above the toy under the scissors, or 5 mm while a pointer holds them,
+because the renderer measures a shadow from the elevations of the widgets in one texture
+(`RenderHeightMap` in src/renderer.cpp). The scissors and the gizmos have `local_to_parent_weight`
+0, and the scissors have a texture anchor at the drawn pivot only while a pointer holds them or
+drags the toy that gives their base, computed as `EndpointAnchor` (src/ui_connection_widget.cpp)
+computes the end of a connection. A press on the scissors moves the location of the cropped object
+to the top of its board (`Board::MoveToTop`). The board orders a connection toy above the higher of
+the locations at its ends and above the widget that `FindWidget` returns at its end when that widget
+is a child of the board, so the scissors lie above every object and above the shaft that they crop.
 
 ## Persistence
 
@@ -215,15 +219,16 @@ and `AddressSpace` clipped to the composed range of the chain (`docs/parrots/Buf
 
 ## Look
 
-The colors share one HSV hue (`CropColor`): the hue of the cropped object, saved with it. The hue is
-chosen at random (`RandomCropHue`) when the scissors icon of a menu is made, and the icon gives it
-to the cropped object that it makes, so the scissors keep their color when they leave the menu. A
-cropped object made in another way (a copy, a prototype, an activation without the icon) gets a
-random hue of its own. The outline of the Crop Box is a white
-hairline with dashes of the tool's color, so it is seen on light and dark content. The light comes
-from the upper left at every pose: shading that does not depend on it is cached (`RasterPatch`),
-and the gradients that depend on it turn with each part; a handle uses the turn of its own
-`local_to_parent`. The stitches follow an outline built from the inner toy, not from `shape`.
+The colors share one HSV hue (`CropColor`): the hue in the state of the scissors of the cropped
+object, saved with the object. The hue is chosen at random (`RandomCropHue`) when the scissors icon
+of a menu is made, and `activate` gives it to the scissors of the cropped object that the icon
+makes, so the scissors keep their color when they leave the menu. A cropped object made in another
+way (a copy, a prototype, an activation without the icon) gets a random hue of its own. The outline
+of the Crop Box is a white hairline with dashes of the tool's color, so it is seen on light and dark
+content. The light comes from the upper left at every pose: shading that does not depend on it is
+cached (`RasterPatch`), and the gradients that depend on it turn with each part; a handle uses the
+turn of its own `local_to_parent`. The stitches follow an outline built from the inner toy, not from
+`shape`.
 
 ## Known limits
 

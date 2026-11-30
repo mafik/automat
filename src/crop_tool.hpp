@@ -14,7 +14,7 @@ struct Croppable : Interface {
   struct Table : Interface::Table {
     static bool classof(const Interface::Table* i) { return i->kind == Interface::kCroppable; }
 
-    Ptr<Object> (*make_cropped)(Croppable, float hue) = nullptr;
+    Ptr<Object> (*make_cropped)(Croppable) = nullptr;
 
     static std::unique_ptr<Action> DefaultActivate(Span<Interface>, ui::Pointer&, Toy*);
     static std::unique_ptr<ui::Widget> DefaultMakeIcon(Interface, ui::Widget* parent);
@@ -34,9 +34,9 @@ struct Croppable : Interface {
     static constexpr Table MakeTable() {
       Table t(ImplT::kName);
       t.FillFrom<ImplT>();
-      if constexpr (requires(ImplT& i, float hue) { i.MakeCropped(hue); }) {
-        t.make_cropped = [](Croppable self, float hue) -> Ptr<Object> {
-          return static_cast<ImplT&>(self).MakeCropped(hue);
+      if constexpr (requires(ImplT& i) { i.MakeCropped(); }) {
+        t.make_cropped = [](Croppable self) -> Ptr<Object> {
+          return static_cast<ImplT&>(self).MakeCropped();
         };
         t.activate = &Table::DefaultActivate;
         t.make_icon = &Table::DefaultMakeIcon;
@@ -47,6 +47,8 @@ struct Croppable : Interface {
     inline constinit static Table tbl = MakeTable();
   };
 };
+
+float RandomCropHue();
 
 struct Scissors : InterfaceArgument<Croppable, Interface::kScissors> {
   using BaseArg = InterfaceArgument<Croppable, Interface::kScissors>;
@@ -60,6 +62,12 @@ struct Scissors : InterfaceArgument<Croppable, Interface::kScissors> {
       cursor = ui::Cursor::Grab;
       activate = &DefaultActivate;
     }
+  };
+
+  struct State : BaseArg::State {
+    float hue = RandomCropHue();
+    State() = default;
+    State(const State& other) : BaseArg::State(other) {}
   };
 
   INTERFACE_BOUND(Scissors, BaseArg)
@@ -119,7 +127,7 @@ struct CropScissors : ArgumentToy {
   Vec<Group> groups;
 
   MortalPtr<ObjectToy> cropped_toy;
-  float hue = 95.2;
+  float hue;
   const ui::Widget* base_source = nullptr;
   Vec2 pivot;
   SinCos turn;
@@ -162,7 +170,7 @@ struct CroppedToy : ObjectToy {
   float hue;
   uint32_t observed_target_monitors = 0;
 
-  CroppedToy(ui::Widget* parent, Object& cropped, float hue);
+  CroppedToy(ui::Widget* parent, Object& cropped);
 
   virtual void UpdateInner() {}
 
@@ -175,8 +183,6 @@ struct CroppedToy : ObjectToy {
   Tock Tick(time::Timer&) override;
   void Draw(SkCanvas&) const override;
 };
-
-float RandomCropHue();
 
 struct CropBox : ui::Widget {
   Vec2 size;

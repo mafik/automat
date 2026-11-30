@@ -84,7 +84,17 @@ struct MemMeld::Cropped : Object {
   Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
-  INTERFACES(scissors_tbl, croppable_tbl);
+  DEF_INTERFACE(Cropped, Buffer, buffer, "Buffer")
+  static constexpr int AddressSpaceIdx() { return SlotOf(address_space_tbl); }
+  Locked<Buffer> OnLock(Span<char>& bytes);
+  DEF_END(buffer);
+
+  DEF_INTERFACE(Cropped, AddressSpace, address_space, "Address space")
+  Region OnFindLowerBound(uint64_t address);
+  Size OnQueryResidentPages(Span<char> bytes, Vec<uint8_t>& pages);
+  DEF_END(address_space);
+
+  INTERFACES(scissors_tbl, croppable_tbl, buffer_tbl, address_space_tbl);
 
   StrView Name() const override { return "Cropped MemMeld"; }
   Ptr<Object> Clone() const override;

@@ -191,7 +191,9 @@ survives a load. `library::MemMeld::Cropped` stores an address range as offsets 
 the range that its target shows (`CropInside` keeps it inside and never empty);
 `MemMeldToy::crop` is the absolute range. The box lies on the shaft between the positions of the
 ends of the range (`SpearShaft::sections`), and two `MemMeldToy::CropEndHandle`s keep
-`kMinCropLength` (`docs/parrots/Mem Meld.md`).
+`kMinCropLength` (`docs/parrots/Mem Meld.md`). `library::MemMeld::Cropped` also exposes `Buffer`
+and `AddressSpace` clipped to the composed range of the chain (`docs/parrots/Buffer.md`);
+`library::File::Cropped` does not expose a `Buffer`.
 
 ## Look
 

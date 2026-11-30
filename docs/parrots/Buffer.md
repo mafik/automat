@@ -243,6 +243,25 @@ the mapping in the target. `query_resident_pages` calls `mincore` with `pages` a
 keeps the lowest bit of each byte, and returns the page size of the system; when `mincore` fails,
 every page is reported absent.
 
+### Cropped MemMeld
+
+`library::MemMeld::Cropped` (src/library_mem_meld.hpp) exposes a `Buffer` and an `AddressSpace` for
+the address range selected by its `scissors` chain (`MemMeldAtChainEnd`,
+src/library_mem_meld.cpp). Its `lock` passes the lock on to the `Buffer` of the `MemMeld` at the
+end of the chain. The returned `bytes` are not narrowed: they remain the whole local view of the
+`MemMeld`, so that the `data` pointer of every region still lies within them.
+
+Its `AddressSpace` queries the `AddressSpace` of that `MemMeld` and clips each returned region to
+the composed `AddressRange` of the chain: an address at or above the end of the selection produces
+an empty region, and a region that overlaps the selection has its `remote_address`, `data`, and
+`size` trimmed to the overlap. A reader therefore queries `AddressSpaceOf` on the `Buffer` to which
+it is connected and not on `guard.buffer`, whose `AddressSpace` belongs to the uncropped `MemMeld`.
+`query_resident_pages` forwards to the `AddressSpace` of the `MemMeld`. The buffer has no monitor,
+so observers poll continuously and observe changes to both the target memory and the cropped range.
+When the `scissors` chain does not reach a live `MemMeld`, `lock` returns an empty binding,
+`find_lower_bound` returns an empty region, and `query_resident_pages` clears `pages` and returns
+0. `library::File::Cropped` does not expose a `Buffer`.
+
 ## Memory of another process
 
 The bytes of a MemMeld are the local mirror. Every reader of them must handle three facts:

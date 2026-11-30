@@ -740,7 +740,10 @@ because the shaft is itself a connection toy of the board (`docs/parrots/Boards.
 `library::MemMeld` exposes the local mirror through the interfaces `Buffer` and `AddressSpace`
 (`docs/parrots/Buffer.md`). The flag `writable` of a region states whether the target can write
 the memory, not whether the mirror can be written: the mirror of a memfd region is writable also
-where the target's protection is read-only.
+where the target's protection is read-only. `library::MemMeld::Cropped` also exposes `Buffer` and
+`AddressSpace`: it passes `lock` and `query_resident_pages` on to the `MemMeld` at the end of its
+`scissors` chain and clips the regions returned by `find_lower_bound` to the composed range of the
+chain.
 
 ### The shading
 

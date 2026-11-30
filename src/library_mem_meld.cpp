@@ -1246,6 +1246,42 @@ bool MemMeld::Cropped::DeserializeKey(ObjectDeserializer& d, StrView key) {
   return true;
 }
 
+Locked<Buffer> MemMeld::Cropped::buffer_Impl::OnLock(Span<char>& bytes) {
+  AddressRange selection;
+  auto mem_meld = MemMeldAtChainEnd(*obj, selection);
+  if (!mem_meld) return {};
+  Buffer buffer = mem_meld->buffer.Bind();
+  return buffer.table->lock(buffer, bytes);
+}
+
+AddressSpace::Region MemMeld::Cropped::address_space_Impl::OnFindLowerBound(uint64_t address) {
+  AddressRange selection;
+  auto mem_meld = MemMeldAtChainEnd(*obj, selection);
+  if (!mem_meld || address >= selection.end) return {};
+  AddressSpace space = mem_meld->address_space.Bind();
+  auto region = space.table->find_lower_bound(space, std::max(address, selection.begin));
+  if (region.size == 0) return {};
+  uint64_t begin = std::max(region.remote_address, selection.begin);
+  uint64_t end = std::min(region.remote_address + region.size, selection.end);
+  if (begin >= end) return {};
+  region.data += begin - region.remote_address;
+  region.size = end - begin;
+  region.remote_address = begin;
+  return region;
+}
+
+Size MemMeld::Cropped::address_space_Impl::OnQueryResidentPages(Span<char> bytes,
+                                                                Vec<uint8_t>& pages) {
+  AddressRange selection;
+  auto mem_meld = MemMeldAtChainEnd(*obj, selection);
+  if (!mem_meld) {
+    pages.clear();
+    return 0;
+  }
+  AddressSpace space = mem_meld->address_space.Bind();
+  return space.table->query_resident_pages(space, bytes, pages);
+}
+
 AddressSpace::Region MemMeld::address_space_Impl::OnFindLowerBound(uint64_t address) {
   automat::MemMeld::ReadGuard guard(obj->mem_meld);
   const auto* region = guard.FindLowerBound(address);

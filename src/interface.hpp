@@ -66,7 +66,8 @@ struct Interface {
     kInterfaceArgument,
     kNextArg,    // sub-kind of InterfaceArgument
     kStreamArg,  // sub-kind of InterfaceArgument; connects to a StreamInput
-    kLastInterfaceArgument = kStreamArg,
+    kScissors,
+    kLastInterfaceArgument = kScissors,
     kSyncArgument,
     kLastArgument = kSyncArgument,
     // Standalone interfaces

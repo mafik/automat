@@ -34,6 +34,7 @@
 #include "fn_ref.hpp"
 #include "location.hpp"
 #include "math.hpp"
+#include "object_source.hpp"
 #include "random.hpp"
 #include "sincos.hpp"
 #include "textures.hpp"
@@ -41,9 +42,9 @@
 
 namespace automat {
 
-constexpr float kHomeSide = 21_mm;
-constexpr float kViewMargin = 4.2_mm;
-constexpr float kViewBoundsOutset = 1_mm;
+constexpr float kEmptyFabricSide = 21_mm;
+constexpr float kFabricMargin = 4.2_mm;
+constexpr float kFabricBoundsOutset = 1_mm;
 constexpr float kScissorsExtent = 16_mm;
 constexpr float kElevation = 1_mm;
 constexpr float kHeldElevation = 5_mm;
@@ -468,141 +469,76 @@ SkPath CropScissors::Shape() const {
   return builder.detach(&box_to_scissors);
 }
 
-static uint32_t SumOfTargetMonitors(CropView& view) {
+static uint32_t SumOfTargetMonitors(Object& cropped) {
   uint32_t sum = 0;
-  for (Interface target = view.scissors.target.Unsafe(); target.object_ptr;) {
-    sum += target.object_ptr->monitor.load(std::memory_order_relaxed);
-    sum += (uint32_t)(uintptr_t)target.object_ptr;
-    if (target.table_ptr != &CropView::croppable_tbl) break;
-    target = static_cast<CropView*>(target.object_ptr)->scissors.target.Unsafe();
+  Object* object = &cropped;
+  while (auto scissors = object->Find<Scissors>()) {
+    Object* target = scissors.ObjectOrNull();
+    if (target == nullptr) break;
+    sum += target->monitor.load(std::memory_order_relaxed);
+    sum += (uint32_t)(uintptr_t)target;
+    object = target;
   }
   return sum;
 }
 
-static Linked<Croppable> ChainEndOf(Croppable target) {
-  if (target.table_ptr != &CropView::croppable_tbl) return target;
-  auto& view = static_cast<CropView&>(*target.object_ptr);
-  auto lock = std::lock_guard(view.mutex);
-  return view.chain_end;
-}
-
-static Toy* FindEndToy(CropScissors& scissors, Interface target, Object& end) {
+static Toy* TargetToy(CropScissors& scissors, Interface target) {
   Toy* toy = scissors.ToyScope().FindOrNull(*target.object_ptr);
-  if (toy && target.table_ptr == &CropView::croppable_tbl) {
-    ui::Widget* cropped = toy->FindWidget(target.table_ptr);
-    toy = cropped == toy ? nullptr : static_cast<Toy*>(cropped);
-  }
-  if (!toy || toy->owner.GetUnsafe() != &end) return nullptr;
+  if (auto* cropped_toy = dynamic_cast<CroppedToy*>(toy)) toy = cropped_toy->inner.get();
+  if (!toy || toy->owner.GetUnsafe() != target.object_ptr) return nullptr;
   return toy;
 }
 
-static void SetChainEnd(CropView& view, const Linked<Croppable>& end) {
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end == end) return;
-  }
-  std::unique_ptr<CropViewParameters> buffer;
-  if (auto croppable = end.Lock()) buffer = croppable.table->crop_view_make_parameters(croppable);
-  {
-    auto lock = std::lock_guard(view.mutex);
-    view.chain_end = end;
-    view.parameters = std::move(buffer);
-  }
-  view.WakeToys();
-  Vec<Ptr<CropView>> views;
-  {
-    auto lock = std::lock_guard(view.croppable.mutex);
-    std::erase_if(view.croppable.views,
-                  [](const WeakPtr<CropView>& weak) { return weak.IsExpired(); });
-    for (auto& weak : view.croppable.views) {
-      if (auto next = weak.Lock()) views.push_back(std::move(next));
-    }
-  }
-  for (auto& next : views) SetChainEnd(*next, end);
+float RandomCropHue() { return XorShift32::MakeFromCurrentTime().RollFloat(0, 360); }
+
+CroppedToy::CroppedToy(ui::Widget* parent, Object& cropped, float hue)
+    : ObjectToy(parent, cropped), hue(hue) {}
+
+static ArcLine FabricOutline(const CroppedToy& toy) {
+  SkPath inside = toy.inner
+                      ? toy.inner->Shape().makeTransform(toy.inner->local_to_parent.asM33())
+                      : SkPath::Rect(Rect::MakeCenterZero(kEmptyFabricSide, kEmptyFabricSide));
+  return ArcLine::MakeFromPath(inside).Outset(kFabricMargin);
 }
 
-struct CropViewWidget : ObjectToy {
-  std::unique_ptr<Toy> cropped;
-  std::unique_ptr<CropScissors> scissors;
-  float hue;
-  uint32_t observed_target_monitors = 0;
+SkPath CroppedToy::Shape() const { return FabricOutline(*this).ToPath(); }
 
-  CropViewWidget(ui::Widget* parent, CropView& view)
-      : ObjectToy(parent, view),
-        scissors(std::make_unique<CropScissors>(*this, view)),
-        hue(view.hue) {}
+Optional<Rect> CroppedToy::DrawBounds() const {
+  return Rect(shape.getBounds()).Outset(kFabricBoundsOutset);
+}
 
-  bool CenteredAtZero() const override { return true; }
+bool CroppedToy::AllowChildPointerEvents(ui::Widget& child) const { return &child != inner.get(); }
 
-  ArcLine Outline() const {
-    SkPath inside = cropped ? cropped->Shape().makeTransform(cropped->local_to_parent.asM33())
-                            : SkPath::Rect(Rect::MakeCenterZero(kHomeSide, kHomeSide));
-    return ArcLine::MakeFromPath(inside).Outset(kViewMargin);
+void CroppedToy::FillMenu(ui::Pointer& pointer, Menu& menu) {
+  ObjectToy::FillMenu(pointer, menu);
+  auto cropped = LockOwner<Object>();
+  if (!cropped) return;
+  if (auto croppable = cropped->Find<Croppable>()) menu.Place(ui::Dir::W, croppable);
+}
+
+void CroppedToy::OnPoll(time::Timer& timer) {
+  if (inner) inner->Poll(timer);
+  Object* cropped = owner.GetUnsafe();
+  if (!cropped) return;
+  uint32_t sum = SumOfTargetMonitors(*cropped);
+  if (sum != observed_target_monitors) {
+    observed_target_monitors = sum;
+    WakeAnimationAt(timer.last);
+    if (inner) inner->WakeAnimationAt(timer.last);
   }
+}
 
-  SkPath Shape() const override { return Outline().ToPath(); }
-
-  Optional<Rect> DrawBounds() const override {
-    return Rect(shape.getBounds()).Outset(kViewBoundsOutset);
+ui::Tock CroppedToy::Tick(time::Timer&) {
+  Tock tock;
+  UpdateInner();
+  if (inner) {
+    inner->shadow_elevation = shadow_elevation + kCroppedElevation;
+    Vec2 center = Rect(inner->Shape().getBounds()).Center();
+    inner->local_to_parent = SkM44::Translate(-center.x, -center.y);
   }
-
-  bool AllowChildPointerEvents(ui::Widget& child) const override { return &child != cropped.get(); }
-
-  ui::Widget* FindWidget(Interface::Table* table) override {
-    if (table == &CropView::croppable_tbl && cropped) return cropped.get();
-    return this;
-  }
-
-  void OnPoll(time::Timer& timer) override {
-    if (cropped) cropped->Poll(timer);
-    if (scissors) scissors->Poll(timer);
-    auto view = LockObject<CropView>();
-    if (!view) return;
-    uint32_t sum = SumOfTargetMonitors(*view);
-    if (sum != observed_target_monitors) {
-      observed_target_monitors = sum;
-      WakeAnimationAt(timer.last);
-    }
-  }
-
-  Tock Tick(time::Timer& timer) override {
-    auto view = LockObject<CropView>();
-    if (!view) return {};
-    Tock tock;
-    Linked<Croppable> chain_end;
-    {
-      auto lock = std::lock_guard(view->mutex);
-      chain_end = view->chain_end;
-    }
-    if (auto end = chain_end.Lock()) {
-      bool made = !cropped || cropped->owner.GetUnsafe() != end.object_ptr;
-      if (made) {
-        cropped = end.table->crop_make_toy(end, *view, this);
-        if (auto* location_widget = ui::Closest<LocationWidget>(*this)) {
-          if (auto location = location_widget->LockLocation()) {
-            location->InvalidateConnectionWidgets(true, false);
-          }
-        }
-      }
-      Tock crop_tock = end.table->crop_tick_toy(end, *view, *cropped, timer);
-      if (made || crop_tock.shape) cropped->WakeAnimation(&timer);
-      tock |= crop_tock;
-    } else {
-      cropped.reset();
-    }
-    if (cropped) {
-      cropped->shadow_elevation = shadow_elevation + kCroppedElevation;
-      Vec2 center = Rect(cropped->Shape().getBounds()).Center();
-      cropped->local_to_parent = SkM44::Translate(-center.x, -center.y);
-      if (scissors) layers.OrderAbove(scissors.get(), cropped.get());
-    }
-    hue = view->hue;
-    if (Shape() != shape) tock |= Tock::Shape;
-    return tock;
-  }
-
-  void Draw(SkCanvas&) const override;
-};
+  if (Shape() != shape) tock |= Tock::Shape;
+  return tock;
+}
 
 constexpr float kCropFabricShade = 0.11f;
 constexpr float kCropFabricMean = 0.75f;
@@ -613,8 +549,8 @@ constexpr float kCropStitchInset = 1_mm;
 constexpr float kCropStitchSpriteDensity = 24 / 1_mm;
 constexpr Rect kCropStitchSprite = {-2.4_mm, -1.2_mm, 2.4_mm, 1.2_mm};
 
-void CropViewWidget::Draw(SkCanvas& canvas) const {
-  ArcLine outline = Outline();
+void CroppedToy::Draw(SkCanvas& canvas) const {
+  ArcLine outline = FabricOutline(*this);
   {  // Fabric
     SkColor4f color = CropColor(hue, kFabricTone);
     float kept = 1 - kCropFabricShade * (1 - kCropFabricMean);
@@ -874,8 +810,8 @@ Optional<Rect> CropHandle::DrawBounds() const { return Rect(shape.getBounds()).O
 
 Interface CropHandle::FindOption(ui::Pointer&, ui::ActionTrigger trigger) {
   if (trigger != ui::PointerButton::Left || !option) return {};
-  auto view = static_cast<CropScissors&>(*parent).LockOwner<CropView>();
-  return view ? Interface(*view, *option) : Interface();
+  auto cropped = static_cast<CropScissors&>(*parent).LockOwner<Object>();
+  return cropped ? Interface(*cropped, *option) : Interface();
 }
 
 void CropHandle::Draw(SkCanvas& canvas) const {
@@ -926,9 +862,11 @@ struct DragScissorsAction : Action {
     last_touch = position + offset;
     scissors.pointer = &pointer;
     scissors.WakeAnimation();
-    if (auto* location_widget = ui::Closest<LocationWidget>(*scissors.view_toy)) {
-      auto location = location_widget->LockLocation();
-      if (auto board = location ? location->LockBoard() : nullptr) board->MoveToTop(*location);
+    if (scissors.cropped_toy) {
+      if (auto* location_widget = ui::Closest<LocationWidget>(*scissors.cropped_toy)) {
+        auto location = location_widget->LockLocation();
+        if (auto board = location ? location->LockBoard() : nullptr) board->MoveToTop(*location);
+      }
     }
     if (auto* board_widget = BoardOrNull(scissors)) board_widget->WakeAnimation();
   }
@@ -945,30 +883,25 @@ struct DragScissorsAction : Action {
       return;
     }
     scissors->WakeAnimation();
-    auto view = scissors->LockOwner<CropView>();
-    if (!view) return;
-    Argument scissors_arg = view->scissors.Bind();
+    auto scissors_arg = scissors->LockBind<Scissors>();
+    if (!scissors_arg) return;
+    Object& cropped = *scissors_arg.object_ptr;
     Vec2 position = pointer.PositionWithin(*scissors);
     auto* board_widget = BoardOrNull(*scissors);
-    auto LiesOnEnd = [&](Croppable end, Toy& end_toy, Vec2 point) {
-      ui::Widget* end_widget = end_toy.FindWidget(end.table_ptr);
-      Vec2 on_widget = TransformBetween(*scissors, *end_widget).mapPoint(point);
-      return end_widget->shape.contains(on_widget.x, on_widget.y);
+    auto LiesOnTarget = [&](Croppable target, Toy& target_toy, Vec2 point) {
+      ui::Widget* target_widget = target_toy.FindWidget(target.table_ptr);
+      Vec2 on_widget = TransformBetween(*scissors, *target_widget).mapPoint(point);
+      return target_widget->shape.contains(on_widget.x, on_widget.y);
     };
-    if (auto target = view->scissors->FindInterface()) {
-      Linked<Croppable> chain_end;
-      {
-        auto lock = std::lock_guard(view->mutex);
-        chain_end = view->chain_end;
-      }
-      auto end = chain_end.Lock();
-      Toy* end_toy = end ? FindEndToy(*scissors, target, *end.object_ptr) : nullptr;
+    if (auto target = scissors_arg.FindInterface()) {
+      Toy* target_toy = TargetToy(*scissors, target);
       Vec2 touch = position + offset;
-      if (end_toy && (LiesOnEnd(end, *end_toy, position) || LiesOnEnd(end, *end_toy, touch))) {
+      if (target_toy && (LiesOnTarget(target, *target_toy, position) ||
+                         LiesOnTarget(target, *target_toy, touch))) {
         if (touch == last_touch) return;
         last_touch = touch;
-        end.table->crop_scissors_move(end, *view, *end_toy, *scissors,
-                                      TransformBetween(*scissors, *end_toy).mapPoint(touch));
+        scissors->MoveCrop(target, cropped, *target_toy,
+                           TransformBetween(*scissors, *target_toy).mapPoint(touch));
         return;
       }
       scissors_arg.Disconnect();
@@ -979,19 +912,17 @@ struct DragScissorsAction : Action {
     auto board = board_widget ? board_widget->LockBoard() : nullptr;
     if (!board) return;
     auto lock = std::lock_guard(engine.mutex);
-    if (view->scissors.target) scissors_arg.Disconnect();
+    if (scissors_arg.IsConnected()) scissors_arg.Disconnect();
     for (auto& location : board->locations) {
       Object& object = *location->object;
       auto table = scissors_arg.CanConnect(object);
       if (!table) continue;
       Croppable candidate = cast<Croppable>(Interface(&object, *table));
-      auto end = ChainEndOf(candidate).Lock();
-      if (!end) continue;
-      Toy* end_toy = FindEndToy(*scissors, candidate, *end.object_ptr);
-      if (!end_toy || !LiesOnEnd(end, *end_toy, position)) continue;
+      Toy* target_toy = TargetToy(*scissors, candidate);
+      if (!target_toy || !LiesOnTarget(candidate, *target_toy, position)) continue;
       scissors_arg.Connect(candidate);
-      end.table->crop_scissors_open(end, *view, *end_toy, *scissors,
-                                    TransformBetween(*scissors, *end_toy).mapPoint(position));
+      scissors->OpenCrop(cropped, *target_toy,
+                         TransformBetween(*scissors, *target_toy).mapPoint(position));
       last_touch = position;
       board_widget->WakeAnimation();
       return;
@@ -1000,17 +931,31 @@ struct DragScissorsAction : Action {
 
   bool Highlight(Interface end) const override {
     if (!scissors) return false;
-    auto view = scissors->LockOwner<CropView>();
-    return view && view->scissors->CanConnect(end);
+    auto scissors_arg = scissors->LockBind<Scissors>();
+    return scissors_arg && scissors_arg.CanConnect(end);
   }
 };
 
-CropScissors::CropScissors(ObjectToy& view_toy, Object& view)
-    : ArgumentToy(&view_toy, view, CropView::scissors_tbl),
-      view_toy(&view_toy),
-      base_source(&view_toy),
-      turn(kScissorsHomeTurn) {
+CropScissors::CropScissors(ui::Widget* parent, Scissors scissors)
+    : ArgumentToy(parent, *scissors.object_ptr, *scissors.table), turn(kScissorsHomeTurn) {
   local_to_parent_weight = 0;
+}
+
+std::unique_ptr<Action> Croppable::Table::DefaultActivate(Span<Interface> chain,
+                                                          ui::Pointer& pointer, Toy* toy) {
+  if (toy == nullptr) return nullptr;
+  auto croppable = cast<Croppable>(chain.back());
+  if (!croppable.table->make_cropped) return nullptr;
+  auto cropped = croppable.table->make_cropped(croppable);
+  if (!cropped) return nullptr;
+  auto cropped_toy = cropped->MakeToy(toy);
+  return DragNew(pointer, std::move(cropped), std::move(cropped_toy));
+}
+
+std::unique_ptr<Action> Scissors::Table::DefaultActivate(Span<Interface>, ui::Pointer& pointer,
+                                                         automat::Toy* toy) {
+  auto* scissors = dynamic_cast<CropScissors*>(toy);
+  return scissors ? std::make_unique<DragScissorsAction>(pointer, *scissors) : nullptr;
 }
 
 CropScissors::Group* CropScissors::FindGroup(const Linked<Croppable>& croppable) {
@@ -1074,12 +1019,12 @@ Optional<Rect> CropScissors::DrawBounds() const {
 
 Interface CropScissors::FindOption(ui::Pointer&, ui::ActionTrigger trigger) {
   if (trigger != ui::PointerButton::Left) return {};
-  auto view = LockOwner<CropView>();
-  return view ? Interface(view->scissors.Bind()) : Interface();
+  if (auto scissors_arg = LockBind<Scissors>()) return Interface(scissors_arg);
+  return {};
 }
 
 void CropScissors::FillMenu(ui::Pointer& pointer, Menu& menu) {
-  if (view_toy) view_toy->FillMenu(pointer, menu);
+  if (cropped_toy) cropped_toy->FillMenu(pointer, menu);
 }
 
 void CropScissors::OnReparent(ui::Widget&, SkM44& fix) {
@@ -1101,9 +1046,9 @@ void CropScissors::OnReparent(ui::Widget&, SkM44& fix) {
 }
 
 void CropScissors::OnPoll(time::Timer& timer) {
-  auto view = LockOwner<CropView>();
-  if (!view) return;
-  uint32_t sum = view->monitor.load(std::memory_order_relaxed) + SumOfTargetMonitors(*view);
+  auto cropped = LockOwner<Object>();
+  if (!cropped) return;
+  uint32_t sum = cropped->monitor.load(std::memory_order_relaxed) + SumOfTargetMonitors(*cropped);
   if (sum != observed_target_monitors) {
     observed_target_monitors = sum;
     WakeAnimationAt(timer.last);
@@ -1111,22 +1056,20 @@ void CropScissors::OnPoll(time::Timer& timer) {
 }
 
 ui::Tock CropScissors::Tick(time::Timer& timer) {
-  if (!view_toy) {
-    MarkDead(timer.now);
-    return {};
-  }
-  alpha = parent == view_toy.Get() ? 1 : view_toy->parent->alpha;
-  auto view = LockOwner<CropView>();
-  if (!view) return {};
+  auto cropped = LockOwner<Object>();
+  if (!cropped) return {};
+  cropped_toy = dynamic_cast<ObjectToy*>(ToyScope().FindOrNull(*cropped));
+  if (!cropped_toy) return {};
+  alpha = cropped_toy->parent ? cropped_toy->parent->alpha : 1;
+  if (auto* fabric = dynamic_cast<CroppedToy*>(cropped_toy.Get())) hue = fabric->hue;
   Tock tock = Tock::Shape;
-  hue = view->hue;
 
-  ui::Widget* source = view_toy.Get();
-  SkMatrix view_to_scissors = TransformBetween(*view_toy, *this);
-  Vec2 new_pivot = view_to_scissors.mapPoint(kScissorsHomePivot);
+  ui::Widget* source = cropped_toy.Get();
+  SkMatrix cropped_to_scissors = TransformBetween(*cropped_toy, *this);
+  Vec2 new_pivot = cropped_to_scissors.mapPoint(kScissorsHomePivot);
   SinCos new_turn = kScissorsHomeTurn;
-  float new_scale = Length(Vec2(view_to_scissors.mapVector(1, 0)));
-  float new_elevation = view_toy->shadow_elevation + kElevation;
+  float new_scale = Length(Vec2(cropped_to_scissors.mapVector(1, 0)));
+  float new_elevation = cropped_toy->shadow_elevation + kElevation;
   Vec2 pointer_position;
   if (pointer) {
     pointer_position = pointer->PositionWithin(*this);
@@ -1140,32 +1083,23 @@ ui::Tock CropScissors::Tick(time::Timer& timer) {
   box.reset();
   Linked<Croppable> current;
   {  // Current group
-    Linked<Croppable> chain_end;
-    {
-      auto lock = std::lock_guard(view->mutex);
-      chain_end = view->chain_end;
-    }
-    auto end = chain_end.Lock();
-    auto target = end ? view->scissors->FindInterface() : Locked<Croppable>();
-    if (Toy* end_toy = target ? FindEndToy(*this, target, *end.object_ptr) : nullptr) {
-      tock |= end.table->crop_scissors_tick(end, *view, *end_toy, *this, timer);
+    auto scissors_arg = LockBind<Scissors>();
+    auto target = scissors_arg ? scissors_arg.FindInterface() : Locked<Croppable>();
+    if (Toy* target_toy = target ? TargetToy(*this, target) : nullptr) {
+      tock |= UnfoldGroup(target, *cropped, *target_toy, timer);
       if (box) {
-        current = chain_end;
-        source = end_toy;
+        current = target;
+        source = target_toy;
         new_pivot = box->center;
         new_turn = box->turn;
         new_scale = box->scale;
-        new_elevation = end_toy->shadow_elevation + kElevation;
+        new_elevation = target_toy->shadow_elevation + kElevation;
       }
     }
   }
   for (auto& group : groups) {
     if (group.croppable == current) continue;
-    if (auto croppable = group.croppable.Lock()) {
-      tock |= croppable.table->crop_scissors_close(croppable, *this, timer);
-    } else {
-      group.gizmos.clear();
-    }
+    tock |= FoldGroup(group, timer);
   }
   std::erase_if(groups, [](const Group& group) { return group.gizmos.empty(); });
 
@@ -1239,131 +1173,6 @@ ui::Tock CropScissors::Tick(time::Timer& timer) {
     }
   }
   return tock;
-}
-
-CropView::~CropView() {
-  for (auto& weak : croppable.views) {
-    if (auto view = weak.Lock()) SetChainEnd(*view, Linked<Croppable>());
-  }
-}
-
-Ptr<Object> CropView::Clone() const {
-  auto copy = MAKE_PTR(CropView);
-  copy->hue = XorShift32::MakeFromCurrentTime().RollFloat(0, 360);
-  return copy;
-}
-
-std::unique_ptr<ObjectToy> CropView::MakeToy(ui::Widget* parent) {
-  return std::make_unique<CropViewWidget>(parent, *this);
-}
-
-void CropView::SerializeState(ObjectSerializer& writer) const {
-  writer.Key("hue");
-  writer.Double(hue);
-  Linked<Croppable> end_link;
-  {
-    auto lock = std::lock_guard(mutex);
-    end_link = chain_end;
-  }
-  auto end = end_link.Lock();
-  if (!end) return;
-  writer.Key("crop");
-  writer.StartObject();
-  writer.Key("croppable");
-  writer.String(writer.ResolveName(*end.object_ptr, end.table_ptr));
-  writer.Key("parameters");
-  end.table->crop_view_serialize(end, *this, writer);
-  writer.EndObject();
-}
-
-bool CropView::DeserializeKey(ObjectDeserializer& d, StrView key) {
-  Status status;
-  if (key == "hue") {
-    d.Get(hue, status);
-  } else if (key == "crop") {
-    Locked<Croppable> croppable;
-    for (auto& field : ObjectView(d, status)) {
-      if (field == "croppable") {
-        Str name;
-        d.Get(name, status);
-        if (auto end = d.LookupInterface(name)) croppable = dyn_cast<Croppable>(std::move(end));
-        if (croppable) {
-          auto buffer = croppable.table->crop_view_make_parameters(croppable);
-          auto lock = std::lock_guard(mutex);
-          chain_end = croppable;
-          parameters = std::move(buffer);
-        }
-      } else if (field == "parameters" && croppable) {
-        croppable.table->crop_view_deserialize(croppable, *this, d);
-      } else {
-        d.Skip();
-      }
-    }
-    WakeToys();
-  } else {
-    return false;
-  }
-  if (!OK(status)) ReportError(status.ToStr());
-  return true;
-}
-
-void CropView::scissors_Impl::OnCanConnect(Interface end, Status& status) {
-  if (!dyn_cast_if_present<Croppable::Table>(end.table_ptr)) {
-    AppendErrorMessage(status) += "Wrong interface type";
-    return;
-  }
-  Locked<Croppable> next;
-  for (Interface target = end; target.table_ptr == &CropView::croppable_tbl; target = next) {
-    auto& view = static_cast<CropView&>(*target.object_ptr);
-    if (&view == &*obj) {
-      AppendErrorMessage(status) += "A Crop View cannot crop itself";
-      return;
-    }
-    next = view.scissors->FindInterface();
-  }
-}
-
-void CropView::scissors_Impl::OnConnect(Interface end) {
-  Croppable target = dyn_cast_if_present<Croppable>(end);
-  Linked<Croppable> target_link = target;
-  if (target_link == state->target) return;
-  if (auto old_target = state->target.Lock()) {
-    auto lock = std::lock_guard(old_target.state->mutex);
-    std::erase_if(old_target.state->views,
-                  [&](const WeakPtr<CropView>& view) { return view.GetUnsafe() == &*obj; });
-  }
-  if (target) {
-    auto lock = std::lock_guard(target.state->mutex);
-    std::erase_if(target.state->views,
-                  [](const WeakPtr<CropView>& view) { return view.IsExpired(); });
-    target.state->views.push_back(obj->AcquireWeakPtr());
-  }
-  bool had_target = (bool)state->target;
-  state->target = std::move(target_link);
-  if (had_target) SetChainEnd(*obj, Linked<Croppable>());
-  if (target) {
-    if (auto new_end = ChainEndOf(target)) SetChainEnd(*obj, new_end);
-  }
-}
-
-std::unique_ptr<ArgumentToy> CropView::scissors_Impl::OnMakeToy(ui::Widget* parent) {
-  auto& view_toy = static_cast<CropViewWidget&>(*parent->ToyScope().FindOrNull(*obj));
-  view_toy.scissors->Reparent(*parent);
-  return std::move(view_toy.scissors);
-}
-
-void CropView::scissors_Impl::OnDestroyToy(std::unique_ptr<automat::Toy> toy) {
-  auto& scissors = static_cast<CropScissors&>(*toy);
-  if (!scissors.view_toy) return;
-  auto& view_toy = static_cast<CropViewWidget&>(*scissors.view_toy);
-  view_toy.scissors.reset(static_cast<CropScissors*>(toy.release()));
-  scissors.Reparent(view_toy);
-}
-
-std::unique_ptr<Action> CropView::scissors_Impl::OnActivate(ui::Pointer& pointer,
-                                                            automat::Toy* toy) {
-  auto* scissors = dynamic_cast<CropScissors*>(toy);
-  return scissors ? std::make_unique<DragScissorsAction>(pointer, *scissors) : nullptr;
 }
 
 }  // namespace automat

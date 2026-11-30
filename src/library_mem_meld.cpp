@@ -44,6 +44,7 @@
 #include "math.hpp"
 #include "mem_meld.hpp"
 #include "memory_landmarks.hpp"
+#include "menu.hpp"
 #include "mortal.hpp"
 #include "object.hpp"
 #include "pointer.hpp"
@@ -388,6 +389,8 @@ struct SpearShaft : ArgumentToy {
   }
 };
 
+static Ptr<MemMeld> MemMeldAtChainEnd(Object& start, AddressRange& crop);
+
 struct MemMeldToy : ObjectToy {
   struct CropEndHandle;
   struct DragCropEndAction;
@@ -396,9 +399,12 @@ struct MemMeldToy : ObjectToy {
   SinCos turn = 0_deg;
   animation::Kinetic<float> spear_length = kSpearHiddenLength;
   Optional<AddressRange> crop;
+  bool shows_crop;
 
   MemMeldToy(ui::Widget* parent, Object& owner)
-      : ObjectToy(parent, owner), shaft(std::make_unique<SpearShaft>(this, owner)) {
+      : ObjectToy(parent, owner), shows_crop(dynamic_cast<MemMeld::Cropped*>(&owner)) {
+    if (shows_crop) return;
+    shaft = std::make_unique<SpearShaft>(this, owner);
     layers.OrderBelow(shaft.get());
   }
 
@@ -439,6 +445,13 @@ struct MemMeldToy : ObjectToy {
     if (shaft) shaft->Poll(timer);
   }
 
+  void FillMenu(ui::Pointer& pointer, Menu& menu) override {
+    ObjectToy::FillMenu(pointer, menu);
+    auto owner = LockOwner<Object>();
+    if (!owner) return;
+    if (auto croppable = owner->Find<Croppable>()) menu.Place(ui::Dir::W, croppable);
+  }
+
   ui::Widget* FindWidget(Interface::Table*) override;
 
   Interface FindOption(ui::Pointer&, ui::ActionTrigger trigger) override {
@@ -449,8 +462,24 @@ struct MemMeldToy : ObjectToy {
     return process ? Interface(*process, kMakeMemMeld) : Interface();
   }
 
+  void UpdateCrop() {
+    Ptr<MemMeld> mem_meld;
+    if (auto owner = LockOwner<Object>()) {
+      AddressRange chain_crop;
+      mem_meld = MemMeldAtChainEnd(*owner, chain_crop);
+      crop = chain_crop;
+    }
+    if (!mem_meld) {
+      shaft.reset();
+    } else if (!shaft || shaft->owner.GetUnsafe() != mem_meld.Get()) {
+      shaft = std::make_unique<SpearShaft>(this, *mem_meld);
+      layers.OrderBelow(shaft.get());
+    }
+  }
+
   Tock Tick(time::Timer& timer) override {
     Tock tock = Tock::Shape;
+    if (shows_crop) UpdateCrop();
     if (crop && shaft) shaft->WakeAnimation(&timer);
     auto* holder = dynamic_cast<ObjectToy*>(parent.Get());
     if (holder && dyn_cast_if_present<Process>(holder->LockOwner())) {
@@ -871,9 +900,22 @@ static AddressRange CropInside(AddressRange parent, AddressRange offsets) {
   return {parent.begin + begin, parent.begin + end};
 }
 
-struct MemMeld::CropParameters : CropViewParameters {
-  AddressRange range = {0, UINT64_MAX};
-};
+static Ptr<MemMeld> MemMeldAtChainEnd(Object& start, AddressRange& crop) {
+  Vec<AddressRange> ranges;
+  Ptr<Object> object = start.AcquirePtr();
+  while (auto* cropped = dynamic_cast<MemMeld::Cropped*>(object.Get())) {
+    {
+      auto lock = std::lock_guard(cropped->mutex);
+      ranges.push_back(cropped->range);
+    }
+    auto target = cropped->scissors.target.Lock();
+    object = target ? target.object_ptr->AcquirePtr() : nullptr;
+  }
+  crop = {0, UINT64_MAX};
+  for (auto it = ranges.rbegin(); it != ranges.rend(); ++it) crop = CropInside(crop, *it);
+  auto* mem_meld = dynamic_cast<MemMeld*>(object.Get());
+  return mem_meld ? mem_meld->AcquirePtr() : nullptr;
+}
 
 struct MemMeldToy::CropEndHandle : CropHandle {
   float side = 1;
@@ -892,26 +934,24 @@ static Rect ShaftFractionsOf(SpearShaft& shaft, AddressRange range) {
 struct MemMeldToy::DragCropEndAction : Action {
   MortalPtr<SpearShaft> shaft;
   MortalPtr<CropScissors> scissors;
-  Ptr<CropView> view;
+  Ptr<MemMeld::Cropped> cropped;
   Linked<Croppable> croppable;
   float side;
   float grab_offset;
 
-  DragCropEndAction(ui::Pointer& pointer, CropEndHandle& handle, Ptr<CropView> crop_view,
-                    Linked<Croppable> mem_meld_croppable)
+  DragCropEndAction(ui::Pointer& pointer, CropEndHandle& handle,
+                    Ptr<MemMeld::Cropped> mem_meld_cropped, Linked<Croppable> target)
       : Action(pointer),
         shaft(handle.shaft),
         scissors(&static_cast<CropScissors&>(*handle.parent)),
-        view(std::move(crop_view)),
-        croppable(std::move(mem_meld_croppable)),
+        cropped(std::move(mem_meld_cropped)),
+        croppable(std::move(target)),
         side(handle.side) {
     AddressRange shown = shaft->ShownRange();
-    AddressRange range = shown;
+    AddressRange range;
     {
-      auto lock = std::lock_guard(view->mutex);
-      if (view->chain_end == croppable) {
-        range = CropInside(shown, static_cast<MemMeld::CropParameters&>(*view->parameters).range);
-      }
+      auto lock = std::lock_guard(cropped->mutex);
+      range = CropInside(shown, cropped->range);
     }
     grab_offset = shaft->PositionOfAddress(side > 0 ? range.end : range.begin) - PointerPosition();
   }
@@ -933,9 +973,8 @@ struct MemMeldToy::DragCropEndAction : Action {
     float position = PointerPosition() + grab_offset;
     AddressRange dragged;
     {
-      auto lock = std::lock_guard(view->mutex);
-      if (view->chain_end != croppable) return;
-      AddressRange& range = static_cast<MemMeld::CropParameters&>(*view->parameters).range;
+      auto lock = std::lock_guard(cropped->mutex);
+      AddressRange& range = cropped->range;
       range = CropInside({0, size}, range);
       if (side > 0) {
         float low = shaft->PositionOfAddress(shown.begin + range.begin);
@@ -953,7 +992,7 @@ struct MemMeldToy::DragCropEndAction : Action {
       group->center = fractions.Center();
       group->size = fractions.Size();
     }
-    view->WakeToys();
+    cropped->WakeToys();
   }
 };
 
@@ -963,33 +1002,30 @@ static constinit Interface::Table kDragCropEnd = [] {
   t.activate = [](Span<Interface> chain, ui::Pointer& pointer, Toy*) -> std::unique_ptr<Action> {
     auto* handle = dynamic_cast<MemMeldToy::CropEndHandle*>(pointer.hover.Get());
     if (!handle || !handle->shaft) return nullptr;
-    auto& view = static_cast<CropView&>(*chain.back().object_ptr);
-    Linked<Croppable> croppable;
-    {
-      auto lock = std::lock_guard(view.mutex);
-      croppable = view.chain_end;
-    }
-    if (croppable.Unsafe().table_ptr != &MemMeld::croppable_tbl) return nullptr;
-    return std::make_unique<MemMeldToy::DragCropEndAction>(pointer, *handle, view.AcquirePtr(),
-                                                           std::move(croppable));
+    auto* cropped = dynamic_cast<MemMeld::Cropped*>(chain.back().object_ptr);
+    if (!cropped) return nullptr;
+    Linked<Croppable> target = cropped->scissors.target;
+    return std::make_unique<MemMeldToy::DragCropEndAction>(pointer, *handle, cropped->AcquirePtr(),
+                                                           std::move(target));
   };
   return t;
 }();
 
-static SpearShaft* FindShaft(MemMeldToy& tip, MemMeld& mem_meld) {
+static SpearShaft* FindShaft(MemMeldToy& tip) {
   if (tip.shaft) return tip.shaft.get();
-  return static_cast<SpearShaft*>(tip.ToyScope().FindOrNull(mem_meld.process.Bind()));
+  auto mem_meld = dyn_cast_if_present<MemMeld>(tip.LockOwner());
+  if (!mem_meld) return nullptr;
+  return static_cast<SpearShaft*>(tip.ToyScope().FindOrNull(mem_meld->process.Bind()));
 }
 
 ui::Widget* MemMeldToy::FindWidget(Interface::Table* table) {
-  if (table != &MemMeld::croppable_tbl) return this;
-  auto mem_meld = LockOwner<MemMeld>();
-  SpearShaft* shaft = mem_meld ? FindShaft(*this, *mem_meld) : nullptr;
+  if (table != &MemMeld::croppable_tbl && table != &MemMeld::Cropped::croppable_tbl) return this;
+  SpearShaft* shaft = FindShaft(*this);
   return shaft ? static_cast<ui::Widget*>(shaft) : this;
 }
 
-static SpearShaft* FindVisibleShaft(MemMeldToy& tip, MemMeld& mem_meld) {
-  SpearShaft* shaft = FindShaft(tip, mem_meld);
+static SpearShaft* FindVisibleShaft(MemMeldToy& tip) {
+  SpearShaft* shaft = FindShaft(tip);
   if (!shaft || shaft->sections.empty()) return nullptr;
   if (shaft->sections.back().top <= shaft->sections.front().bottom) return nullptr;
   return shaft;
@@ -1021,23 +1057,175 @@ static void PlaceCropGizmos(CropScissors::Group& group, Interface::Table* option
   }
 }
 
-void MemMeld::croppable_Impl::CropViewSerialize(const CropView& view, ObjectSerializer& writer) {
-  AddressRange range = {0, UINT64_MAX};
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr == &*obj) {
-      range = static_cast<const MemMeld::CropParameters&>(*view.parameters).range;
-    }
+static Ptr<Object> MakeCroppedMemMeld(Croppable target) {
+  auto cropped = MAKE_PTR(MemMeld::Cropped);
+  cropped->scissors.Bind().Connect(target);
+  return cropped;
+}
+
+Ptr<Object> MemMeld::croppable_Impl::MakeCropped() { return MakeCroppedMemMeld(*this); }
+
+Ptr<Object> MemMeld::Cropped::croppable_Impl::MakeCropped() { return MakeCroppedMemMeld(*this); }
+
+void MemMeld::Cropped::scissors_Impl::OnCanConnect(Interface end, Status& status) {
+  if (end.table_ptr != &MemMeld::croppable_tbl &&
+      end.table_ptr != &MemMeld::Cropped::croppable_tbl) {
+    AppendErrorMessage(status) +=
+        "Scissors of a Cropped MemMeld cut a MemMeld or a Cropped MemMeld";
+    return;
   }
+  for (Interface target = end; target.table_ptr == &MemMeld::Cropped::croppable_tbl;) {
+    auto& cropped = static_cast<MemMeld::Cropped&>(*target.object_ptr);
+    if (&cropped == &*obj) {
+      AppendErrorMessage(status) += "A Cropped MemMeld cannot crop itself";
+      return;
+    }
+    target = cropped.scissors.target.Unsafe();
+  }
+}
+
+struct MemMeldCropScissors : CropScissors {
+  MemMeldCropScissors(ui::Widget* parent, MemMeld::Cropped& cropped)
+      : CropScissors(parent, cropped.scissors.Bind()) {}
+
+  void OpenCrop(Object& cropped, automat::Toy& croppable_toy, Vec2 point) override {
+    auto& tip = static_cast<MemMeldToy&>(croppable_toy);
+    SpearShaft* shaft = FindVisibleShaft(tip);
+    if (!shaft) return;
+    AddressRange opened = CropRangeAt(tip, *shaft, point, kDefaultCropLength);
+    auto& mem_meld_cropped = static_cast<MemMeld::Cropped&>(cropped);
+    {
+      auto lock = std::lock_guard(mem_meld_cropped.mutex);
+      mem_meld_cropped.range = opened;
+    }
+    cropped.WakeToys();
+  }
+
+  void MoveCrop(Croppable target, Object& cropped, automat::Toy& croppable_toy,
+                Vec2 point) override {
+    auto& tip = static_cast<MemMeldToy&>(croppable_toy);
+    SpearShaft* shaft = FindVisibleShaft(tip);
+    if (!shaft) return;
+    AddressRange shown = shaft->ShownRange();
+    auto& mem_meld_cropped = static_cast<MemMeld::Cropped&>(cropped);
+    AddressRange moved;
+    {
+      auto lock = std::lock_guard(mem_meld_cropped.mutex);
+      AddressRange& range = mem_meld_cropped.range;
+      AddressRange current = CropInside(shown, range);
+      float length =
+          shaft->PositionOfAddress(current.end) - shaft->PositionOfAddress(current.begin);
+      moved = CropRangeAt(tip, *shaft, point, length);
+      if (moved.begin == range.begin && moved.end == range.end) return;
+      range = moved;
+    }
+    if (auto* group = FindGroup(target)) {
+      Rect fractions = ShaftFractionsOf(*shaft, CropInside(shown, moved));
+      group->center = fractions.Center();
+      group->size = fractions.Size();
+    }
+    cropped.WakeToys();
+  }
+
+  Tock UnfoldGroup(Croppable target, Object& cropped, automat::Toy& croppable_toy,
+                   time::Timer& timer) override {
+    auto& tip = static_cast<MemMeldToy&>(croppable_toy);
+    SpearShaft* shaft = FindVisibleShaft(tip);
+    if (!shaft) return {};
+    AddressRange range = shaft->ShownRange();
+    auto& mem_meld_cropped = static_cast<MemMeld::Cropped&>(cropped);
+    {
+      auto lock = std::lock_guard(mem_meld_cropped.mutex);
+      range = CropInside(range, mem_meld_cropped.range);
+    }
+    Rect fractions = ShaftFractionsOf(*shaft, range);
+    auto& group = FindOrMakeGroup(target);
+    if (group.gizmos.empty()) {
+      group.gizmos.push_back(std::make_unique<CropBox>(this));
+      for (float side : {-1.f, 1.f}) {
+        auto handle = std::make_unique<MemMeldToy::CropEndHandle>(this);
+        handle->side = side;
+        handle->outline = CropHandle::End(Vec2(0, side));
+        group.gizmos.push_back(std::move(handle));
+      }
+      group.center = fractions.Center();
+      group.size = fractions.Size();
+    }
+    Tock tock = group.Unfold(fractions.Center(), fractions.Size(), timer);
+    float bottom = shaft->sections.front().bottom;
+    group.extent = Vec2(kCropBoxWidth, shaft->sections.back().top - bottom);
+    SkMatrix spear_to_scissors = TransformBetween(*shaft, *this);
+    spear_to_scissors.preConcat(shaft->SpearToShaft());
+    Vec2 x_axis = spear_to_scissors.mapVector(1, 0);
+    box = Box{
+        .center = spear_to_scissors.mapPoint(Vec2(0, bottom) + group.DrawnCenter() * group.extent),
+        .turn = SinCos::FromVec2(x_axis),
+        .scale = Length(x_axis),
+        .size = group.DrawnSize() * group.extent,
+    };
+    PlaceCropGizmos(group, &kDragCropEnd);
+    for (int i = 0; i < 2; ++i) {
+      static_cast<MemMeldToy::CropEndHandle&>(*group.gizmos[i + 1]).shaft = shaft;
+    }
+    return tock;
+  }
+
+  Tock FoldGroup(Group& group, time::Timer& timer) override {
+    Tock tock = group.Fold(timer);
+    if (!group.gizmos.empty()) PlaceCropGizmos(group, nullptr);
+    return tock;
+  }
+};
+
+std::unique_ptr<ArgumentToy> MemMeld::Cropped::scissors_Impl::OnMakeToy(ui::Widget* parent) {
+  return std::make_unique<MemMeldCropScissors>(parent, *obj);
+}
+
+Ptr<Object> MemMeld::Cropped::Clone() const {
+  auto copy = MAKE_PTR(MemMeld::Cropped);
+  auto lock = std::lock_guard(mutex);
+  copy->range = range;
+  return copy;
+}
+
+struct CroppedMemMeldToy : CroppedToy {
+  CroppedMemMeldToy(ui::Widget* parent, MemMeld::Cropped& cropped)
+      : CroppedToy(parent, cropped, cropped.hue) {
+    inner = std::make_unique<MemMeldToy>(this, cropped);
+  }
+
+  void UpdateInner() override { static_cast<MemMeldToy&>(*inner).UpdateCrop(); }
+};
+
+std::unique_ptr<ObjectToy> MemMeld::Cropped::MakeToy(ui::Widget* parent) {
+  return std::make_unique<CroppedMemMeldToy>(parent, *this);
+}
+
+void MemMeld::Cropped::SerializeState(ObjectSerializer& writer) const {
+  AddressRange saved;
+  {
+    auto lock = std::lock_guard(mutex);
+    saved = range;
+  }
+  writer.Key("hue");
+  writer.Double(hue);
+  writer.Key("range");
   writer.StartArray();
-  writer.Uint64(range.begin);
-  writer.Uint64(range.end);
+  writer.Uint64(saved.begin);
+  writer.Uint64(saved.end);
   writer.EndArray();
 }
 
-void MemMeld::croppable_Impl::CropViewDeserialize(CropView& view, ObjectDeserializer& d) {
-  AddressRange range = {0, UINT64_MAX};
-  uint64_t* ends[] = {&range.begin, &range.end};
+bool MemMeld::Cropped::DeserializeKey(ObjectDeserializer& d, StrView key) {
+  if (key == "hue") {
+    Status status;
+    d.Get(hue, status);
+    if (!OK(status)) ReportError(status.ToStr());
+    return true;
+  }
+  if (key != "range") return false;
+  AddressRange loaded = {0, UINT64_MAX};
+  uint64_t* ends[] = {&loaded.begin, &loaded.end};
   Status status;
   for (int i : ArrayView(d, status)) {
     if (i < 2) {
@@ -1047,133 +1235,15 @@ void MemMeld::croppable_Impl::CropViewDeserialize(CropView& view, ObjectDeserial
     }
   }
   if (!OK(status)) {
-    view.ReportError(status.ToStr());
-    return;
+    ReportError(status.ToStr());
+    return true;
   }
-  auto lock = std::lock_guard(view.mutex);
-  if (view.chain_end.object_ptr != &*obj) return;
-  static_cast<MemMeld::CropParameters&>(*view.parameters).range = range;
-}
-
-std::unique_ptr<CropViewParameters> MemMeld::croppable_Impl::CropViewMakeParameters() {
-  return std::make_unique<MemMeld::CropParameters>();
-}
-
-void MemMeld::croppable_Impl::CropScissorsOpen(CropView& view, automat::Toy& croppable_toy,
-                                               CropScissors&, Vec2 point) {
-  auto& tip = static_cast<MemMeldToy&>(croppable_toy);
-  SpearShaft* shaft = FindVisibleShaft(tip, *obj);
-  if (!shaft) return;
-  AddressRange opened = CropRangeAt(tip, *shaft, point, kDefaultCropLength);
   {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr != &*obj) return;
-    static_cast<MemMeld::CropParameters&>(*view.parameters).range = opened;
+    auto lock = std::lock_guard(mutex);
+    range = loaded;
   }
-  view.WakeToys();
-}
-
-void MemMeld::croppable_Impl::CropScissorsMove(CropView& view, automat::Toy& croppable_toy,
-                                               CropScissors& scissors, Vec2 point) {
-  auto& tip = static_cast<MemMeldToy&>(croppable_toy);
-  SpearShaft* shaft = FindVisibleShaft(tip, *obj);
-  if (!shaft) return;
-  AddressRange shown = shaft->ShownRange();
-  AddressRange moved;
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr != &*obj) return;
-    AddressRange& range = static_cast<MemMeld::CropParameters&>(*view.parameters).range;
-    AddressRange current = CropInside(shown, range);
-    float length = shaft->PositionOfAddress(current.end) - shaft->PositionOfAddress(current.begin);
-    moved = CropRangeAt(tip, *shaft, point, length);
-    if (moved.begin == range.begin && moved.end == range.end) return;
-    range = moved;
-  }
-  if (auto* group = scissors.FindGroup(*this)) {
-    Rect fractions = ShaftFractionsOf(*shaft, CropInside(shown, moved));
-    group->center = fractions.Center();
-    group->size = fractions.Size();
-  }
-  view.WakeToys();
-}
-
-ui::Tock MemMeld::croppable_Impl::CropScissorsTick(CropView& view, automat::Toy& croppable_toy,
-                                                   CropScissors& scissors, time::Timer& timer) {
-  auto& tip = static_cast<MemMeldToy&>(croppable_toy);
-  SpearShaft* shaft = FindVisibleShaft(tip, *obj);
-  if (!shaft) return {};
-  AddressRange range = shaft->ShownRange();
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr != &*obj) return {};
-    range = CropInside(range, static_cast<MemMeld::CropParameters&>(*view.parameters).range);
-  }
-  Rect fractions = ShaftFractionsOf(*shaft, range);
-  auto& group = scissors.FindOrMakeGroup(*this);
-  if (group.gizmos.empty()) {
-    group.gizmos.push_back(std::make_unique<CropBox>(&scissors));
-    for (float side : {-1.f, 1.f}) {
-      auto handle = std::make_unique<MemMeldToy::CropEndHandle>(&scissors);
-      handle->side = side;
-      handle->outline = CropHandle::End(Vec2(0, side));
-      group.gizmos.push_back(std::move(handle));
-    }
-    group.center = fractions.Center();
-    group.size = fractions.Size();
-  }
-  ui::Tock tock = group.Unfold(fractions.Center(), fractions.Size(), timer);
-  float bottom = shaft->sections.front().bottom;
-  group.extent = Vec2(kCropBoxWidth, shaft->sections.back().top - bottom);
-  SkMatrix spear_to_scissors = TransformBetween(*shaft, scissors);
-  spear_to_scissors.preConcat(shaft->SpearToShaft());
-  Vec2 x_axis = spear_to_scissors.mapVector(1, 0);
-  scissors.box = CropScissors::Box{
-      .center = spear_to_scissors.mapPoint(Vec2(0, bottom) + group.DrawnCenter() * group.extent),
-      .turn = SinCos::FromVec2(x_axis),
-      .scale = Length(x_axis),
-      .size = group.DrawnSize() * group.extent,
-  };
-  PlaceCropGizmos(group, &kDragCropEnd);
-  for (int i = 0; i < 2; ++i) {
-    static_cast<MemMeldToy::CropEndHandle&>(*group.gizmos[i + 1]).shaft = shaft;
-  }
-  return tock;
-}
-
-ui::Tock MemMeld::croppable_Impl::CropScissorsClose(CropScissors& scissors, time::Timer& timer) {
-  auto* group = scissors.FindGroup(*this);
-  if (!group) return {};
-  ui::Tock tock = group->Fold(timer);
-  if (!group->gizmos.empty()) PlaceCropGizmos(*group, nullptr);
-  return tock;
-}
-
-std::unique_ptr<automat::Toy> MemMeld::croppable_Impl::CropMakeToy(CropView&, ui::Widget* parent) {
-  return obj->MakeToy(parent);
-}
-
-ui::Tock MemMeld::croppable_Impl::CropTickToy(CropView& view, automat::Toy& cropped_toy,
-                                              time::Timer&) {
-  auto CropOf = [this](this auto& self, CropView& link) -> AddressRange {
-    AddressRange offsets = {0, UINT64_MAX};
-    {
-      auto lock = std::lock_guard(link.mutex);
-      if (link.chain_end.object_ptr != &*obj) return offsets;
-      offsets = static_cast<MemMeld::CropParameters&>(*link.parameters).range;
-    }
-    AddressRange outer = {0, UINT64_MAX};
-    auto next = link.scissors->FindInterface();
-    if (next.table_ptr == &CropView::croppable_tbl) {
-      outer = self(static_cast<CropView&>(*next.object_ptr));
-    }
-    return CropInside(outer, offsets);
-  };
-  AddressRange crop = CropOf(view);
-  auto& tip = static_cast<MemMeldToy&>(cropped_toy);
-  if (tip.crop && tip.crop->begin == crop.begin && tip.crop->end == crop.end) return {};
-  tip.crop = crop;
-  return ui::Tock::Shape;
+  WakeToys();
+  return true;
 }
 
 AddressSpace::Region MemMeld::address_space_Impl::OnFindLowerBound(uint64_t address) {

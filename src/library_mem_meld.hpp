@@ -11,6 +11,7 @@
 #include "crop_tool.hpp"
 #include "library_process.hpp"
 #include "mem_meld.hpp"
+#include "memory_landmarks.hpp"
 #include "once.hpp"
 
 namespace automat::library {
@@ -32,18 +33,10 @@ struct MemMeld : Object {
   void OnRun() { obj->Start(); }
   DEF_END(start);
 
-  struct CropParameters;
+  struct Cropped;
 
   DEF_INTERFACE(MemMeld, Croppable, croppable, "Crop")
-  void CropViewSerialize(const CropView&, ObjectSerializer&);
-  void CropViewDeserialize(CropView&, ObjectDeserializer&);
-  std::unique_ptr<CropViewParameters> CropViewMakeParameters();
-  void CropScissorsOpen(CropView&, automat::Toy& croppable_toy, CropScissors&, Vec2 point);
-  void CropScissorsMove(CropView&, automat::Toy& croppable_toy, CropScissors&, Vec2 point);
-  ui::Tock CropScissorsTick(CropView&, automat::Toy& croppable_toy, CropScissors&, time::Timer&);
-  ui::Tock CropScissorsClose(CropScissors&, time::Timer&);
-  std::unique_ptr<automat::Toy> CropMakeToy(CropView&, ui::Widget* parent);
-  ui::Tock CropTickToy(CropView&, automat::Toy& cropped_toy, time::Timer&);
+  Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
   DEF_INTERFACE(MemMeld, Buffer, buffer, "Buffer")
@@ -75,6 +68,29 @@ struct MemMeld : Object {
   // HELPER THREAD: MemMeld::Attach cannot use epoll because it's slower than raw wait().
   // Benchmarks show a +10% difference in speed.
   std::jthread attach_thread;
+};
+
+struct MemMeld::Cropped : Object {
+  mutable std::mutex mutex;
+  AddressRange range = {0, UINT64_MAX};
+  float hue = RandomCropHue();
+
+  DEF_INTERFACE(Cropped, Scissors, scissors, "Scissors")
+  void OnCanConnect(Interface end, Status&);
+  std::unique_ptr<ArgumentToy> OnMakeToy(ui::Widget* parent);
+  DEF_END(scissors);
+
+  DEF_INTERFACE(Cropped, Croppable, croppable, "Crop")
+  Ptr<Object> MakeCropped();
+  DEF_END(croppable);
+
+  INTERFACES(scissors_tbl, croppable_tbl);
+
+  StrView Name() const override { return "Cropped MemMeld"; }
+  Ptr<Object> Clone() const override;
+  std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
+  void SerializeState(ObjectSerializer&) const override;
+  bool DeserializeKey(ObjectDeserializer&, StrView key) override;
 };
 
 }  // namespace automat::library

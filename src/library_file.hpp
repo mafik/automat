@@ -78,18 +78,10 @@ struct File : Object {
   void OnRun() { obj->ToggleFilename(); }
   DEF_END(toggle_filename);
 
-  struct CropParameters;
+  struct Cropped;
 
   DEF_INTERFACE(File, Croppable, croppable, "Crop")
-  void CropViewSerialize(const CropView&, ObjectSerializer&);
-  void CropViewDeserialize(CropView&, ObjectDeserializer&);
-  std::unique_ptr<CropViewParameters> CropViewMakeParameters();
-  void CropScissorsOpen(CropView&, automat::Toy& croppable_toy, CropScissors&, Vec2 point);
-  void CropScissorsMove(CropView&, automat::Toy& croppable_toy, CropScissors&, Vec2 point);
-  ui::Tock CropScissorsTick(CropView&, automat::Toy& croppable_toy, CropScissors&, time::Timer&);
-  ui::Tock CropScissorsClose(CropScissors&, time::Timer&);
-  std::unique_ptr<automat::Toy> CropMakeToy(CropView&, ui::Widget* parent);
-  ui::Tock CropTickToy(CropView&, automat::Toy& cropped_toy, time::Timer&);
+  Ptr<Object> MakeCropped();
   DEF_END(croppable);
 
   DEF_INTERFACE(File, Buffer, buffer, "Buffer")
@@ -143,6 +135,29 @@ struct File : Object {
   sk_sp<SkImage> Image() const;
   sk_sp<SkPicture> Icon() const;
   Vec2 Size() const;
+};
+
+struct File::Cropped : Object {
+  mutable std::mutex mutex;
+  Rect rect = Rect(0, 0, 1, 1);
+  float hue = RandomCropHue();
+
+  DEF_INTERFACE(Cropped, Scissors, scissors, "Scissors")
+  void OnCanConnect(Interface end, Status&);
+  std::unique_ptr<ArgumentToy> OnMakeToy(ui::Widget* parent);
+  DEF_END(scissors);
+
+  DEF_INTERFACE(Cropped, Croppable, croppable, "Crop")
+  Ptr<Object> MakeCropped();
+  DEF_END(croppable);
+
+  INTERFACES(scissors_tbl, croppable_tbl);
+
+  StrView Name() const override { return "Cropped File"; }
+  Ptr<Object> Clone() const override;
+  std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
+  void SerializeState(ObjectSerializer&) const override;
+  bool DeserializeKey(ObjectDeserializer&, StrView key) override;
 };
 
 }  // namespace automat::library

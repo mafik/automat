@@ -329,6 +329,24 @@ Vec2 File::Size() const {
   return size;
 }
 
+static Ptr<File> FileAtChainEnd(Object& start, Rect& crop) {
+  crop = Rect(0, 0, 1, 1);
+  Ptr<Object> object = start.AcquirePtr();
+  while (auto* cropped = dynamic_cast<File::Cropped*>(object.Get())) {
+    Rect outer;
+    {
+      auto lock = std::lock_guard(cropped->mutex);
+      outer = cropped->rect;
+    }
+    crop = Rect(outer.left + crop.left * outer.Width(), outer.bottom + crop.bottom * outer.Height(),
+                outer.left + crop.right * outer.Width(), outer.bottom + crop.top * outer.Height());
+    auto target = cropped->scissors.target.Lock();
+    object = target ? target.object_ptr->AcquirePtr() : nullptr;
+  }
+  auto* file = dynamic_cast<File*>(object.Get());
+  return file ? file->AcquirePtr() : nullptr;
+}
+
 struct FileToy : automat::ObjectToy {
   struct DragCropHandleAction;
 
@@ -339,8 +357,12 @@ struct FileToy : automat::ObjectToy {
   bool show_filename = false;
   Rect label_bounds;
   Optional<Rect> crop;
+  bool shows_crop;
 
-  FileToy(ui::Widget* parent, Object& obj) : ObjectToy(parent, obj) { Pull(); }
+  FileToy(ui::Widget* parent, Object& obj)
+      : ObjectToy(parent, obj), shows_crop(dynamic_cast<File::Cropped*>(&obj)) {
+    Pull();
+  }
 
   bool CenteredAtZero() const override { return true; }
 
@@ -373,8 +395,19 @@ struct FileToy : automat::ObjectToy {
   bool ShowsLabel() const { return show_filename && !filename.empty() && !crop; }
 
   void Pull() {
-    auto file = LockObject<File>();
-    if (!file) return;
+    auto owner = LockOwner<Object>();
+    if (!owner) return;
+    Rect chain_crop;
+    auto file = FileAtChainEnd(*owner, chain_crop);
+    if (shows_crop) crop = chain_crop;
+    if (!file) {
+      image = nullptr;
+      icon = nullptr;
+      size = Vec2(kIconSize, kIconSize);
+      filename.clear();
+      label_bounds = Rect();
+      return;
+    }
     image = file->Image();
     icon = file->Icon();
     size = file->Size();
@@ -408,7 +441,10 @@ struct FileToy : automat::ObjectToy {
 
   void FillMenu(ui::Pointer& pointer, Menu& menu) override {
     ObjectToy::FillMenu(pointer, menu);
-    auto file = LockObject<File>();
+    auto owner = LockOwner<Object>();
+    if (!owner) return;
+    if (auto croppable = owner->Find<Croppable>()) menu.Place(ui::Dir::W, croppable);
+    auto file = dyn_cast<File>(owner);
     if (file && image && BoardOrNull(*this)) {
       menu.Place(ui::Dir::E, Interface(*file, kSetWallpaper));
     }
@@ -442,10 +478,6 @@ std::unique_ptr<automat::ObjectToy> File::MakeToy(ui::Widget* parent) {
   return std::make_unique<FileToy>(parent, *this);
 }
 
-struct File::CropParameters : CropViewParameters {
-  Rect rect = Rect(0, 0, 1, 1);
-};
-
 constexpr Vec2 kCropCorners[] = {Vec2(-1, -1), Vec2(1, -1), Vec2(1, 1), Vec2(-1, 1)};
 
 static Rect CropRectAt(Rect body, Vec2 point, Vec2 size) {
@@ -468,25 +500,23 @@ static void PlaceCropGizmos(CropScissors::Group& group, Interface::Table* option
 
 struct FileToy::DragCropHandleAction : Action {
   MortalPtr<CropScissors> scissors;
-  Ptr<CropView> view;
+  Ptr<File::Cropped> cropped;
   Linked<Croppable> croppable;
   SkMatrix scissors_to_fraction;
   Vec2 min_size;
   Vec2 corner;
   Vec2 grab_offset;
 
-  DragCropHandleAction(ui::Pointer& pointer, CropScissors& crop_scissors, Ptr<CropView> crop_view,
-                       Linked<Croppable> file_croppable)
+  DragCropHandleAction(ui::Pointer& pointer, CropScissors& crop_scissors,
+                       Ptr<File::Cropped> file_cropped, Linked<Croppable> target)
       : Action(pointer),
         scissors(&crop_scissors),
-        view(std::move(crop_view)),
-        croppable(std::move(file_croppable)) {
-    Rect rect(0, 0, 1, 1);
+        cropped(std::move(file_cropped)),
+        croppable(std::move(target)) {
+    Rect rect;
     {
-      auto lock = std::lock_guard(view->mutex);
-      if (view->chain_end == croppable) {
-        rect = static_cast<File::CropParameters&>(*view->parameters).rect;
-      }
+      auto lock = std::lock_guard(cropped->mutex);
+      rect = cropped->rect;
     }
     Vec2 body_size = crop_scissors.box->size / rect.Size();
     min_size = Vec2(kMinCropSize, kMinCropSize) / body_size;
@@ -514,9 +544,8 @@ struct FileToy::DragCropHandleAction : Action {
     Vec2 target = PointerFraction() + grab_offset;
     Rect dragged;
     {
-      auto lock = std::lock_guard(view->mutex);
-      if (view->chain_end != croppable) return;
-      Rect& rect = static_cast<File::CropParameters&>(*view->parameters).rect;
+      auto lock = std::lock_guard(cropped->mutex);
+      Rect& rect = cropped->rect;
       if (corner.x > 0) {
         rect.right = std::min(std::max(target.x, rect.left + min_size.x), 1.f);
       } else {
@@ -533,7 +562,7 @@ struct FileToy::DragCropHandleAction : Action {
       group->center = dragged.Center();
       group->size = dragged.Size();
     }
-    view->WakeToys();
+    cropped->WakeToys();
   }
 };
 
@@ -544,38 +573,168 @@ static constinit Interface::Table kDragCropHandle = [] {
                   Toy* toy) -> std::unique_ptr<Action> {
     auto* scissors = dynamic_cast<CropScissors*>(toy);
     if (!scissors || !scissors->box) return nullptr;
-    auto& view = static_cast<CropView&>(*chain.back().object_ptr);
-    Linked<Croppable> croppable;
-    {
-      auto lock = std::lock_guard(view.mutex);
-      croppable = view.chain_end;
-    }
-    if (croppable.Unsafe().table_ptr != &File::croppable_tbl) return nullptr;
-    return std::make_unique<FileToy::DragCropHandleAction>(pointer, *scissors, view.AcquirePtr(),
-                                                           std::move(croppable));
+    auto* cropped = dynamic_cast<File::Cropped*>(chain.back().object_ptr);
+    if (!cropped) return nullptr;
+    Linked<Croppable> target = cropped->scissors.target;
+    return std::make_unique<FileToy::DragCropHandleAction>(
+        pointer, *scissors, cropped->AcquirePtr(), std::move(target));
   };
   return t;
 }();
 
-void File::croppable_Impl::CropViewSerialize(const CropView& view, ObjectSerializer& writer) {
-  Rect rect(0, 0, 1, 1);
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr == &*obj) {
-      rect = static_cast<const File::CropParameters&>(*view.parameters).rect;
-    }
+static Ptr<Object> MakeCroppedFile(Croppable target) {
+  auto cropped = MAKE_PTR(File::Cropped);
+  cropped->scissors.Bind().Connect(target);
+  return cropped;
+}
+
+Ptr<Object> File::croppable_Impl::MakeCropped() { return MakeCroppedFile(*this); }
+
+Ptr<Object> File::Cropped::croppable_Impl::MakeCropped() { return MakeCroppedFile(*this); }
+
+void File::Cropped::scissors_Impl::OnCanConnect(Interface end, Status& status) {
+  if (end.table_ptr != &File::croppable_tbl && end.table_ptr != &File::Cropped::croppable_tbl) {
+    AppendErrorMessage(status) += "Scissors of a Cropped File cut a File or a Cropped File";
+    return;
   }
+  for (Interface target = end; target.table_ptr == &File::Cropped::croppable_tbl;) {
+    auto& cropped = static_cast<File::Cropped&>(*target.object_ptr);
+    if (&cropped == &*obj) {
+      AppendErrorMessage(status) += "A Cropped File cannot crop itself";
+      return;
+    }
+    target = cropped.scissors.target.Unsafe();
+  }
+}
+
+struct FileCropScissors : CropScissors {
+  FileCropScissors(ui::Widget* parent, File::Cropped& cropped)
+      : CropScissors(parent, cropped.scissors.Bind()) {}
+
+  void OpenCrop(Object& cropped, automat::Toy& croppable_toy, Vec2 point) override {
+    Rect body = static_cast<FileToy&>(croppable_toy).Body();
+    Vec2 size(std::min(1.f, kDefaultCropSize.x / body.Width()),
+              std::min(1.f, kDefaultCropSize.y / body.Height()));
+    auto& file_cropped = static_cast<File::Cropped&>(cropped);
+    {
+      auto lock = std::lock_guard(file_cropped.mutex);
+      file_cropped.rect = CropRectAt(body, point, size);
+    }
+    cropped.WakeToys();
+  }
+
+  void MoveCrop(Croppable target, Object& cropped, automat::Toy& croppable_toy,
+                Vec2 point) override {
+    Rect body = static_cast<FileToy&>(croppable_toy).Body();
+    auto& file_cropped = static_cast<File::Cropped&>(cropped);
+    Rect moved;
+    {
+      auto lock = std::lock_guard(file_cropped.mutex);
+      moved = CropRectAt(body, point, file_cropped.rect.Size());
+      if (moved.sk == file_cropped.rect.sk) return;
+      file_cropped.rect = moved;
+    }
+    if (auto* group = FindGroup(target)) {
+      group->center = moved.Center();
+      group->size = moved.Size();
+    }
+    cropped.WakeToys();
+  }
+
+  Tock UnfoldGroup(Croppable target, Object& cropped, automat::Toy& croppable_toy,
+                   time::Timer& timer) override {
+    auto& file_toy = static_cast<FileToy&>(croppable_toy);
+    auto& file_cropped = static_cast<File::Cropped&>(cropped);
+    Rect rect;
+    {
+      auto lock = std::lock_guard(file_cropped.mutex);
+      rect = file_cropped.rect;
+    }
+    auto& group = FindOrMakeGroup(target);
+    if (group.gizmos.empty()) {
+      group.gizmos.push_back(std::make_unique<CropBox>(this));
+      for (Vec2 corner : kCropCorners) {
+        auto handle = std::make_unique<CropHandle>(this);
+        handle->outline = CropHandle::Corner(corner);
+        group.gizmos.push_back(std::move(handle));
+      }
+      group.center = rect.Center();
+      group.size = rect.Size();
+    }
+    Tock tock = group.Unfold(rect.Center(), rect.Size(), timer);
+    Rect body = file_toy.Body();
+    group.extent = body.Size();
+    SkMatrix toy_to_scissors = TransformBetween(file_toy, *this);
+    Vec2 x_axis = toy_to_scissors.mapVector(1, 0);
+    box = Box{
+        .center =
+            toy_to_scissors.mapPoint(body.BottomLeftCorner() + group.DrawnCenter() * group.extent),
+        .turn = SinCos::FromVec2(x_axis),
+        .scale = Length(x_axis),
+        .size = group.DrawnSize() * group.extent,
+    };
+    PlaceCropGizmos(group, &kDragCropHandle);
+    return tock;
+  }
+
+  Tock FoldGroup(Group& group, time::Timer& timer) override {
+    Tock tock = group.Fold(timer);
+    if (!group.gizmos.empty()) PlaceCropGizmos(group, nullptr);
+    return tock;
+  }
+};
+
+std::unique_ptr<ArgumentToy> File::Cropped::scissors_Impl::OnMakeToy(ui::Widget* parent) {
+  return std::make_unique<FileCropScissors>(parent, *obj);
+}
+
+Ptr<Object> File::Cropped::Clone() const {
+  auto copy = MAKE_PTR(File::Cropped);
+  auto lock = std::lock_guard(mutex);
+  copy->rect = rect;
+  return copy;
+}
+
+struct CroppedFileToy : CroppedToy {
+  CroppedFileToy(ui::Widget* parent, File::Cropped& cropped)
+      : CroppedToy(parent, cropped, cropped.hue) {
+    inner = std::make_unique<FileToy>(this, cropped);
+  }
+
+  void UpdateInner() override { static_cast<FileToy&>(*inner).Pull(); }
+};
+
+std::unique_ptr<ObjectToy> File::Cropped::MakeToy(ui::Widget* parent) {
+  return std::make_unique<CroppedFileToy>(parent, *this);
+}
+
+void File::Cropped::SerializeState(ObjectSerializer& writer) const {
+  Rect saved;
+  {
+    auto lock = std::lock_guard(mutex);
+    saved = rect;
+  }
+  writer.Key("hue");
+  writer.Double(hue);
+  writer.Key("rect");
   writer.StartArray();
-  writer.Double(rect.left);
-  writer.Double(rect.bottom);
-  writer.Double(rect.right);
-  writer.Double(rect.top);
+  writer.Double(saved.left);
+  writer.Double(saved.bottom);
+  writer.Double(saved.right);
+  writer.Double(saved.top);
   writer.EndArray();
 }
 
-void File::croppable_Impl::CropViewDeserialize(CropView& view, ObjectDeserializer& d) {
-  Rect rect(0, 0, 1, 1);
-  float* sides[] = {&rect.left, &rect.bottom, &rect.right, &rect.top};
+bool File::Cropped::DeserializeKey(ObjectDeserializer& d, StrView key) {
+  if (key == "hue") {
+    Status status;
+    d.Get(hue, status);
+    if (!OK(status)) ReportError(status.ToStr());
+    return true;
+  }
+  if (key != "rect") return false;
+  Rect loaded(0, 0, 1, 1);
+  float* sides[] = {&loaded.left, &loaded.bottom, &loaded.right, &loaded.top};
   Status status;
   for (int i : ArrayView(d, status)) {
     if (i < 4) {
@@ -585,120 +744,15 @@ void File::croppable_Impl::CropViewDeserialize(CropView& view, ObjectDeserialize
     }
   }
   if (!OK(status)) {
-    view.ReportError(status.ToStr());
-    return;
+    ReportError(status.ToStr());
+    return true;
   }
-  auto lock = std::lock_guard(view.mutex);
-  if (view.chain_end.object_ptr != &*obj) return;
-  static_cast<File::CropParameters&>(*view.parameters).rect = rect;
-}
-
-std::unique_ptr<CropViewParameters> File::croppable_Impl::CropViewMakeParameters() {
-  return std::make_unique<File::CropParameters>();
-}
-
-void File::croppable_Impl::CropScissorsOpen(CropView& view, automat::Toy& croppable_toy,
-                                            CropScissors&, Vec2 point) {
-  Rect body = static_cast<FileToy&>(croppable_toy).Body();
-  Vec2 size(std::min(1.f, kDefaultCropSize.x / body.Width()),
-            std::min(1.f, kDefaultCropSize.y / body.Height()));
   {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr != &*obj) return;
-    static_cast<File::CropParameters&>(*view.parameters).rect = CropRectAt(body, point, size);
+    auto lock = std::lock_guard(mutex);
+    rect = loaded;
   }
-  view.WakeToys();
-}
-
-void File::croppable_Impl::CropScissorsMove(CropView& view, automat::Toy& croppable_toy,
-                                            CropScissors& scissors, Vec2 point) {
-  Rect body = static_cast<FileToy&>(croppable_toy).Body();
-  Rect moved;
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr != &*obj) return;
-    Rect& rect = static_cast<File::CropParameters&>(*view.parameters).rect;
-    moved = CropRectAt(body, point, rect.Size());
-    if (moved.sk == rect.sk) return;
-    rect = moved;
-  }
-  if (auto* group = scissors.FindGroup(*this)) {
-    group->center = moved.Center();
-    group->size = moved.Size();
-  }
-  view.WakeToys();
-}
-
-ui::Tock File::croppable_Impl::CropScissorsTick(CropView& view, automat::Toy& croppable_toy,
-                                                CropScissors& scissors, time::Timer& timer) {
-  auto& file_toy = static_cast<FileToy&>(croppable_toy);
-  Rect rect(0, 0, 1, 1);
-  {
-    auto lock = std::lock_guard(view.mutex);
-    if (view.chain_end.object_ptr != &*obj) return {};
-    rect = static_cast<File::CropParameters&>(*view.parameters).rect;
-  }
-  auto& group = scissors.FindOrMakeGroup(*this);
-  if (group.gizmos.empty()) {
-    group.gizmos.push_back(std::make_unique<CropBox>(&scissors));
-    for (Vec2 corner : kCropCorners) {
-      auto handle = std::make_unique<CropHandle>(&scissors);
-      handle->outline = CropHandle::Corner(corner);
-      group.gizmos.push_back(std::move(handle));
-    }
-    group.center = rect.Center();
-    group.size = rect.Size();
-  }
-  ui::Tock tock = group.Unfold(rect.Center(), rect.Size(), timer);
-  Rect body = file_toy.Body();
-  group.extent = body.Size();
-  SkMatrix toy_to_scissors = TransformBetween(file_toy, scissors);
-  Vec2 x_axis = toy_to_scissors.mapVector(1, 0);
-  scissors.box = CropScissors::Box{
-      .center =
-          toy_to_scissors.mapPoint(body.BottomLeftCorner() + group.DrawnCenter() * group.extent),
-      .turn = SinCos::FromVec2(x_axis),
-      .scale = Length(x_axis),
-      .size = group.DrawnSize() * group.extent,
-  };
-  PlaceCropGizmos(group, &kDragCropHandle);
-  return tock;
-}
-
-ui::Tock File::croppable_Impl::CropScissorsClose(CropScissors& scissors, time::Timer& timer) {
-  auto* group = scissors.FindGroup(*this);
-  if (!group) return {};
-  ui::Tock tock = group->Fold(timer);
-  if (!group->gizmos.empty()) PlaceCropGizmos(*group, nullptr);
-  return tock;
-}
-
-std::unique_ptr<automat::Toy> File::croppable_Impl::CropMakeToy(CropView&, ui::Widget* parent) {
-  return std::make_unique<FileToy>(parent, *obj);
-}
-
-ui::Tock File::croppable_Impl::CropTickToy(CropView& view, automat::Toy& cropped_toy,
-                                           time::Timer&) {
-  Rect crop(0, 0, 1, 1);
-  CropView* link = &view;
-  Locked<Croppable> next;
-  while (true) {
-    {
-      auto lock = std::lock_guard(link->mutex);
-      if (link->chain_end.object_ptr != &*obj) break;
-      Rect outer = static_cast<File::CropParameters&>(*link->parameters).rect;
-      crop =
-          Rect(outer.left + crop.left * outer.Width(), outer.bottom + crop.bottom * outer.Height(),
-               outer.left + crop.right * outer.Width(), outer.bottom + crop.top * outer.Height());
-    }
-    next = link->scissors->FindInterface();
-    if (next.table_ptr != &CropView::croppable_tbl) break;
-    link = static_cast<CropView*>(next.object_ptr);
-  }
-  auto& file_toy = static_cast<FileToy&>(cropped_toy);
-  if (file_toy.crop && file_toy.crop->sk == crop.sk) return {};
-  file_toy.crop = crop;
-  return ui::Tock::Shape;
+  WakeToys();
+  return true;
 }
 
 }  // namespace automat::library

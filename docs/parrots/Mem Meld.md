@@ -708,23 +708,24 @@ positions in every `Tick`. A rebuild without a MemMeld, as in the dead state, ma
 that is not a gap, a plain rod.
 
 A change of the end points, of `hidden` or of a section calls `InvalidateConnectionWidgets` of the
-location that holds the tip, which wakes the scissors of the Crop Views that crop the object of
-that location. A
+location that holds the tip, which wakes the scissors of the cropped objects that crop the object
+of that location. A
 rebuild counts as a change only when a section differs, because that call bumps the argument
 monitor that the shaft observes, and every rebuild would otherwise cause the next one.
 
 ### Cropping
 
-`library::MemMeld` is Croppable (`docs/parrots/Crop Tool.md`). The crop parameters
-(`MemMeld::CropParameters`) are an address range as offsets from the begin of the parent crop,
-and `CropInside` keeps a range inside its parent and never empty. `crop_make_toy` makes a
-`MemMeldToy`, and `crop_tick_toy` assigns its `crop`, the absolute range of the chain. For a
-cropped tip, `SpearShaft::Tick` looks up no globe, skips `TickSplits` and places the blunt end
+`library::MemMeld` and its cropped object `library::MemMeld::Cropped` are Croppable
+(`docs/parrots/Crop Tool.md`). The crop parameters of a cropped MemMeld are an address range as
+offsets from the begin of the range that its target shows, and `CropInside` keeps a range inside
+its parent and never empty. The `MemMeldToy` of a cropped object assigns its `crop`, the absolute
+range of the chain, in `UpdateCrop`, and makes its own shaft for the MemMeld at the end of the
+chain, which no board holds. For a cropped tip, `SpearShaft::Tick` looks up no globe, skips `TickSplits` and places the blunt end
 `kCroppedLength` below the apex. The shape of a cropped tip ends at the same fixed length, so it
 does not depend on the first `Tick` of its shaft, and `MemMeldToy::Tick` wakes the shaft in every
 `Tick`. The scissors connect over the shaft and not over the tip: `MemMeldToy::FindWidget` returns
-the shaft for the `croppable` table (the shaft that the tip holds or the one in the scope of the
-board), and the scissors test the shape of that shaft. The entries of the scissors receive the tip
+the shaft for the `croppable` table of a MemMeld or of a cropped MemMeld (the shaft that the tip
+holds or the one in the scope of the board), and the scissors test the shape of that shaft. The methods of `MemMeldCropScissors` receive the tip
 as `croppable_toy` and find the shaft from it; while the shaft has no visible length they place no
 box. The seen target of a group of gizmos is in fractions of the visible shaft, and the extent of
 the group is `kCropBoxWidth` by the length of the visible shaft, so a dragged tip or globe moves

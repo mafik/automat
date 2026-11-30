@@ -99,14 +99,15 @@ PrototypeLibrary::PrototypeLibrary() {
   index.Register<Window>();
   index.Register<TesseractOCR>();
   index.Register<Sources>();
-  index.Register<CropView, HideInToolbar>();
 #if defined(__linux__)
   index.Register<library::MemMeld, HideInToolbar>();
+  index.Register<library::MemMeld::Cropped, HideInToolbar>();
 #endif
   index.Register<Gear, HideInToolbar>();
   index.Register<BetaShelf>();
   index.Register<X11Window, HideInToolbar>();
   index.Register<File, HideInToolbar>();
+  index.Register<File::Cropped, HideInToolbar>();
   index.Register<DataOffer, HideInToolbar>();
   index.Register<MediaFile, HideInToolbar>();
   index.Register<FfmpegDecoder, HideInToolbar>();

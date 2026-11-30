@@ -2,10 +2,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Automat Authors
 // SPDX-License-Identifier: MIT
 
-// Warning: coded with a stochastic parrot
-
-#include <mutex>
-
 #include "animation.hpp"
 #include "argument.hpp"
 #include "object.hpp"
@@ -14,37 +10,18 @@
 
 namespace automat {
 
-struct CropView;
-struct CropScissors;
-
-struct CropViewParameters {
-  virtual ~CropViewParameters() = default;
-};
-
 struct Croppable : Interface {
   struct Table : Interface::Table {
     static bool classof(const Interface::Table* i) { return i->kind == Interface::kCroppable; }
 
-    void (*crop_view_serialize)(Croppable, const CropView&, ObjectSerializer&) = nullptr;
-    void (*crop_view_deserialize)(Croppable, CropView&, ObjectDeserializer&) = nullptr;
-    std::unique_ptr<CropViewParameters> (*crop_view_make_parameters)(Croppable) = nullptr;
-    void (*crop_scissors_open)(Croppable, CropView&, Toy& croppable_toy, CropScissors&,
-                               Vec2) = nullptr;
-    void (*crop_scissors_move)(Croppable, CropView&, Toy& croppable_toy, CropScissors&,
-                               Vec2) = nullptr;
-    ui::Tock (*crop_scissors_tick)(Croppable, CropView&, Toy& croppable_toy, CropScissors&,
-                                   time::Timer&) = nullptr;
-    ui::Tock (*crop_scissors_close)(Croppable, CropScissors&, time::Timer&) = nullptr;
-    std::unique_ptr<Toy> (*crop_make_toy)(Croppable, CropView&, ui::Widget* parent) = nullptr;
-    ui::Tock (*crop_tick_toy)(Croppable, CropView&, Toy& cropped_toy, time::Timer&) = nullptr;
+    Ptr<Object> (*make_cropped)(Croppable) = nullptr;
+
+    static std::unique_ptr<Action> DefaultActivate(Span<Interface>, ui::Pointer&, Toy*);
 
     constexpr Table(StrView name) : Interface::Table(Interface::kCroppable, name) {}
   };
 
-  struct State {
-    std::mutex mutex;
-    Vec<WeakPtr<CropView>> views;
-  };
+  struct State {};
 
   INTERFACE_BOUND(Croppable, Interface)
 
@@ -56,64 +33,12 @@ struct Croppable : Interface {
     static constexpr Table MakeTable() {
       Table t(ImplT::kName);
       t.FillFrom<ImplT>();
-      if constexpr (requires(ImplT& i, const CropView& v, ObjectSerializer& w) {
-                      i.CropViewSerialize(v, w);
-                    })
-        t.crop_view_serialize = [](Croppable self, const CropView& view, ObjectSerializer& writer) {
-          static_cast<ImplT&>(self).CropViewSerialize(view, writer);
+      if constexpr (requires(ImplT& i) { i.MakeCropped(); }) {
+        t.make_cropped = [](Croppable self) -> Ptr<Object> {
+          return static_cast<ImplT&>(self).MakeCropped();
         };
-      if constexpr (requires(ImplT& i, CropView& v, ObjectDeserializer& d) {
-                      i.CropViewDeserialize(v, d);
-                    })
-        t.crop_view_deserialize = [](Croppable self, CropView& view, ObjectDeserializer& d) {
-          static_cast<ImplT&>(self).CropViewDeserialize(view, d);
-        };
-      if constexpr (requires(ImplT& i) { i.CropViewMakeParameters(); })
-        t.crop_view_make_parameters = [](Croppable self) -> std::unique_ptr<CropViewParameters> {
-          return static_cast<ImplT&>(self).CropViewMakeParameters();
-        };
-      if constexpr (requires(ImplT& i, CropView& v, Toy& t, CropScissors& s, Vec2 p) {
-                      i.CropScissorsOpen(v, t, s, p);
-                    })
-        t.crop_scissors_open = [](Croppable self, CropView& view, Toy& toy, CropScissors& scissors,
-                                  Vec2 point) {
-          static_cast<ImplT&>(self).CropScissorsOpen(view, toy, scissors, point);
-        };
-      if constexpr (requires(ImplT& i, CropView& v, Toy& t, CropScissors& s, Vec2 p) {
-                      i.CropScissorsMove(v, t, s, p);
-                    })
-        t.crop_scissors_move = [](Croppable self, CropView& view, Toy& toy, CropScissors& scissors,
-                                  Vec2 point) {
-          static_cast<ImplT&>(self).CropScissorsMove(view, toy, scissors, point);
-        };
-      if constexpr (requires(ImplT& i, CropView& v, Toy& t, CropScissors& s, time::Timer& timer) {
-                      i.CropScissorsTick(v, t, s, timer);
-                    })
-        t.crop_scissors_tick = [](Croppable self, CropView& view, Toy& toy, CropScissors& scissors,
-                                  time::Timer& timer) -> ui::Tock {
-          return static_cast<ImplT&>(self).CropScissorsTick(view, toy, scissors, timer);
-        };
-      if constexpr (requires(ImplT& i, CropScissors& s, time::Timer& timer) {
-                      i.CropScissorsClose(s, timer);
-                    })
-        t.crop_scissors_close = [](Croppable self, CropScissors& scissors,
-                                   time::Timer& timer) -> ui::Tock {
-          return static_cast<ImplT&>(self).CropScissorsClose(scissors, timer);
-        };
-      if constexpr (requires(ImplT& i, CropView& v, ui::Widget* parent) {
-                      i.CropMakeToy(v, parent);
-                    })
-        t.crop_make_toy = [](Croppable self, CropView& view,
-                             ui::Widget* parent) -> std::unique_ptr<Toy> {
-          return static_cast<ImplT&>(self).CropMakeToy(view, parent);
-        };
-      if constexpr (requires(ImplT& i, CropView& v, Toy& t, time::Timer& timer) {
-                      i.CropTickToy(v, t, timer);
-                    })
-        t.crop_tick_toy = [](Croppable self, CropView& view, Toy& toy,
-                             time::Timer& timer) -> ui::Tock {
-          return static_cast<ImplT&>(self).CropTickToy(view, toy, timer);
-        };
+        t.activate = &Table::DefaultActivate;
+      }
       return t;
     }
 
@@ -121,33 +46,37 @@ struct Croppable : Interface {
   };
 };
 
-struct CropView : Object {
-  mutable std::mutex mutex;
-  Linked<Croppable> chain_end;
-  std::unique_ptr<CropViewParameters> parameters;
-  float hue = 95.2;
+struct Scissors : InterfaceArgument<Croppable, Interface::kScissors> {
+  using BaseArg = InterfaceArgument<Croppable, Interface::kScissors>;
 
-  ~CropView() override;
+  struct Table : BaseArg::Table {
+    static bool classof(const Interface::Table* i) { return i->kind == Interface::kScissors; }
 
-  DEF_INTERFACE(CropView, InterfaceArgument<Croppable>, scissors, "Scissors")
-  static constexpr ui::Cursor kCursor = ui::Cursor::Grab;
-  void OnCanConnect(Interface end, Status&);
-  void OnConnect(Interface end);
-  std::unique_ptr<ArgumentToy> OnMakeToy(ui::Widget* parent);
-  void OnDestroyToy(std::unique_ptr<automat::Toy>);
-  std::unique_ptr<Action> OnActivate(ui::Pointer&, automat::Toy*);
-  DEF_END(scissors);
+    static std::unique_ptr<Action> DefaultActivate(Span<Interface>, ui::Pointer&, automat::Toy*);
 
-  DEF_INTERFACE(CropView, Croppable, croppable, "Crop")
-  DEF_END(croppable);
+    constexpr Table(StrView name) : BaseArg::Table(name) {
+      cursor = ui::Cursor::Grab;
+      activate = &DefaultActivate;
+    }
+  };
 
-  INTERFACES(scissors_tbl, croppable_tbl);
+  INTERFACE_BOUND(Scissors, BaseArg)
 
-  StrView Name() const override { return "Crop View"; }
-  Ptr<Object> Clone() const override;
-  std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
-  void SerializeState(ObjectSerializer&) const override;
-  bool DeserializeKey(ObjectDeserializer&, StrView key) override;
+  template <typename ImplT>
+  struct Def : State, Interface::DefBase {
+    using Impl = ImplT;
+    using Bound = Scissors;
+
+    bool OnIsConnected() { return !this->target.IsExpired(); }
+
+    static constexpr Table MakeTable() {
+      Table t(ImplT::kName);
+      t.template FillFrom<ImplT>();
+      return t;
+    }
+
+    inline constinit static Table tbl = MakeTable();
+  };
 };
 
 struct CropScissors : ArgumentToy {
@@ -187,8 +116,8 @@ struct CropScissors : ArgumentToy {
   Optional<Box> box;
   Vec<Group> groups;
 
-  MortalPtr<ObjectToy> view_toy;
-  float hue = 0;
+  MortalPtr<ObjectToy> cropped_toy;
+  float hue = 95.2;
   const ui::Widget* base_source = nullptr;
   Vec2 pivot;
   SinCos turn;
@@ -203,11 +132,18 @@ struct CropScissors : ArgumentToy {
   animation::Kinetic<float> elevation_deflection;
   uint32_t observed_target_monitors = 0;
 
-  CropScissors(ObjectToy& view_toy, Object& view);
+  CropScissors(ui::Widget* parent, Scissors scissors);
 
   Group* FindGroup(const Linked<Croppable>& croppable);
   Group& FindOrMakeGroup(const Linked<Croppable>& croppable);
   SkMatrix BoxToScissors() const;
+
+  virtual void OpenCrop(Object& cropped, automat::Toy& croppable_toy, Vec2 point) = 0;
+  virtual void MoveCrop(Croppable target, Object& cropped, automat::Toy& croppable_toy,
+                        Vec2 point) = 0;
+  virtual Tock UnfoldGroup(Croppable target, Object& cropped, automat::Toy& croppable_toy,
+                           time::Timer&) = 0;
+  virtual Tock FoldGroup(Group&, time::Timer&) = 0;
 
   SkPath Shape() const override;
   Optional<Rect> DrawBounds() const override;
@@ -218,6 +154,27 @@ struct CropScissors : ArgumentToy {
   Tock Tick(time::Timer&) override;
   void Draw(SkCanvas&) const override;
 };
+
+struct CroppedToy : ObjectToy {
+  std::unique_ptr<Toy> inner;
+  float hue;
+  uint32_t observed_target_monitors = 0;
+
+  CroppedToy(ui::Widget* parent, Object& cropped, float hue);
+
+  virtual void UpdateInner() {}
+
+  bool CenteredAtZero() const override { return true; }
+  SkPath Shape() const override;
+  Optional<Rect> DrawBounds() const override;
+  bool AllowChildPointerEvents(ui::Widget& child) const override;
+  void FillMenu(ui::Pointer&, Menu&) override;
+  void OnPoll(time::Timer&) override;
+  Tock Tick(time::Timer&) override;
+  void Draw(SkCanvas&) const override;
+};
+
+float RandomCropHue();
 
 struct CropBox : ui::Widget {
   Vec2 size;

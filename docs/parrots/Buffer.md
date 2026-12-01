@@ -105,8 +105,9 @@ an empty binding when the index is 0. A reader asks it of the Buffer that it is 
 not of `guard.buffer`, because a provider that passes its lock on may have an address space of its
 own. With an address space, an address of the target is the byte at
 `region.data + (address - region.remote_address)`; without one, the addresses of an observer are
-offsets into the bytes. A region counts only up to the end of `guard.bytes`, because a region that
-the target maps after `lock` can lie past the end of the bytes that `lock` returned.
+offsets into the bytes. A region counts only where it lies inside `guard.bytes`, because a region
+that the target maps after `lock` can lie past the end of the bytes that `lock` returned, and a
+provider that narrows its bytes (the Cropped MemMeld) returns only a part of the local view.
 
 `writable` of a region states whether the target can write that memory, and `writable` of the
 Buffer states whether its bytes may be written at all. A writer that has an address space tests
@@ -247,9 +248,12 @@ every page is reported absent.
 
 `library::MemMeld::Cropped` (src/library_mem_meld.hpp) exposes a `Buffer` and an `AddressSpace` for
 the address range selected by its `scissors` chain (`MemMeldAtChainEnd`,
-src/library_mem_meld.cpp). Its `lock` passes the lock on to the `Buffer` of the `MemMeld` at the
-end of the chain. The returned `bytes` are not narrowed: they remain the whole local view of the
-`MemMeld`, so that the `data` pointer of every region still lies within them.
+src/library_mem_meld.cpp). Its `lock` returns the `Buffer` of the `MemMeld` at the end of the chain
+as the buffer that holds the lock. When the composed selection lies inside one mapped region of the
+target, `bytes` are the local mirror of exactly the selected addresses (`automat::MemMeld::ToLocal`),
+so an observer that does not use `AddressSpace`, such as the Small Buffer, sees the selected bytes
+from offset 0. Otherwise `bytes` are the whole local view of the `MemMeld`, so that the `data`
+pointer of every clipped region lies inside `bytes`.
 
 Its `AddressSpace` queries the `AddressSpace` of that `MemMeld` and clips each returned region to
 the composed `AddressRange` of the chain: an address at or above the end of the selection produces
@@ -261,6 +265,38 @@ so observers poll continuously and observe changes to both the target memory and
 When the `scissors` chain does not reach a live `MemMeld`, `lock` returns an empty binding,
 `find_lower_bound` returns an empty region, and `query_resident_pages` clears `pages` and returns
 0. `library::File::Cropped` does not expose a `Buffer`.
+
+### Buffer Slice
+
+`library::BufferSlice` (src/library_buffer_slice.hpp, src/library_buffer_slice.cpp) exposes a part
+of the bytes of another Buffer: the Buffer that its argument `source` points to, cut to the offsets
+`[begin, end)` of its `range`. Its offsets are positions in the bytes of the source, so it slices
+flat buffers such as the Buffer of a File, of an Assembler, of a Register or of another Buffer
+Slice. The Cropped MemMeld selects by addresses of the target instead.
+
+- `lock` locks the source and narrows `bytes` to the part of the returned bytes that `range`
+  selects. A `range` that does not fit is clamped to the returned bytes: a `begin` at or past their
+  end gives no bytes, an `end` past their end is moved to their end, and an `end` below `begin`
+  gives no bytes. `lock` returns the `Locked<Buffer>` that the source returned, so the Buffer Slice
+  passes its lock on: `unlock` and `writable` are those of the buffer that holds the lock, and a
+  write through a slice reaches that buffer together with the work that it does after a write. A
+  slice of a slice adds the offsets of both. A slice without a source, or whose source locks
+  nothing, returns an empty binding.
+- `BufferSlice::mutex` guards `range`. `SetRange` changes it and wakes the toys, and the next
+  `lock` uses the new range. The default range `{0, UINT64_MAX}` selects all bytes of the source.
+- The Buffer has no monitor, because the bytes change when the source changes or when the range
+  changes; its observers poll. It has no `AddressSpace`.
+- `source` refuses an end that is not a Buffer, and a Buffer Slice whose chain of sources leads
+  back to the slice itself.
+- The argument is named "Source" and the Buffer "Buffer", because links are saved and loaded by
+  the names of the interfaces of an object, and with two interfaces named "Buffer" a link to the
+  Buffer would load as a link to the argument.
+- `OnClone` copies `range` and leaves `source` unconnected. `Object::Clone` of a container connects
+  the copy of a slice inside it to the same source (`docs/parrots/Object Ownership.md`). `range` is
+  saved as `"range": [begin, end]`.
+- The toy is a white card with a border in the tint of `source`, the name of the object in the
+  upper line and `range` in hexadecimal in the lower line, where `end` stands for an `end` of
+  `UINT64_MAX`. The cable of `source` starts at its left side.
 
 ## Memory of another process
 

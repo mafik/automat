@@ -5,13 +5,18 @@
 
 #include "buffer.hpp"
 
+#include <rapidjson/stringbuffer.h>
+
 #include "base.hpp"
 #include "command.hpp"
+#include "deserializer.hpp"
 #include "gtest.hpp"
+#include "library_buffer_slice.hpp"
 #include "object.hpp"
 #include "sync.hpp"
 
 using namespace automat;
+using library::BufferSlice;
 
 namespace {
 
@@ -287,6 +292,128 @@ TEST(BufferTest, WrittenGuardNotifiesTheSyncedObserverOneWay) {
   RunLoop(AcquireLocked(observer->run.Bind()));
   EXPECT_EQ(provider->notifications, 1);
   EXPECT_EQ(observer->runs, 2);
+}
+
+TEST(BufferSliceTest, ReadAndWrite) {
+  auto source = MAKE_PTR(CountingBuffer);
+  auto slice = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{4, 10});
+  {
+    BufferGuard guard(slice->buffer.Bind());
+    EXPECT_EQ(guard.buffer.object_ptr, source.Get());
+    EXPECT_EQ(guard.bytes.data(), source->bytes + 4);
+    EXPECT_EQ(guard.bytes.size(), 6);
+  }
+  {
+    BufferGuard guard(slice->buffer.Bind());
+    EXPECT_TRUE(guard.buffer.table->writable);
+    ASSERT_EQ(guard.bytes.size(), 6);
+    guard.bytes[1] = 42;
+    guard.written = true;
+  }
+  EXPECT_EQ(source->bytes[5], 42);
+  EXPECT_EQ(source->calls, "lock unlock lock unlock(written) ");
+
+  auto read_only = MAKE_PTR(ReadOnlyBuffer);
+  auto read_only_slice = MAKE_PTR(BufferSlice, read_only->buffer.Bind(), AddressRange{2, 4});
+  BufferGuard guard(read_only_slice->buffer.Bind());
+  EXPECT_FALSE(guard.buffer.table->writable);
+  EXPECT_EQ(guard.bytes.data(), read_only->bytes + 2);
+  EXPECT_EQ(guard.bytes.size(), 2);
+}
+
+TEST(BufferSliceTest, ClampsOutOfBoundsRange) {
+  auto source = MAKE_PTR(CountingBuffer);
+  auto slice = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{12, 100});
+  {
+    BufferGuard guard(slice->buffer.Bind());
+    EXPECT_EQ(guard.bytes.data(), source->bytes + 12);
+    EXPECT_EQ(guard.bytes.size(), 4);
+  }
+  for (AddressRange range : {AddressRange{20, 30}, AddressRange{8, 8}, AddressRange{10, 5}}) {
+    slice->SetRange(range);
+    BufferGuard guard(slice->buffer.Bind());
+    EXPECT_EQ(guard.buffer.object_ptr, source.Get());
+    EXPECT_TRUE(guard.bytes.empty());
+  }
+  EXPECT_EQ(source->calls, "lock unlock lock unlock lock unlock lock unlock ");
+}
+
+TEST(BufferSliceTest, ChainedSlices) {
+  auto source = MAKE_PTR(CountingBuffer);
+  auto outer = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{4, 14});
+  auto inner = MAKE_PTR(BufferSlice, outer->buffer.Bind(), AddressRange{2, 5});
+  {
+    BufferGuard guard(inner->buffer.Bind());
+    EXPECT_EQ(guard.buffer.object_ptr, source.Get());
+    EXPECT_EQ(guard.bytes.data(), source->bytes + 6);
+    ASSERT_EQ(guard.bytes.size(), 3);
+    guard.bytes[0] = 7;
+    guard.written = true;
+  }
+  EXPECT_EQ(source->bytes[6], 7);
+  EXPECT_EQ(source->calls, "lock unlock(written) ");
+}
+
+TEST(BufferSliceTest, DisconnectedSource) {
+  auto disconnected = MAKE_PTR(BufferSlice);
+  {
+    BufferGuard guard(disconnected->buffer.Bind());
+    EXPECT_FALSE(guard.buffer);
+    EXPECT_TRUE(guard.bytes.empty());
+  }
+  auto silent = MAKE_PTR(SilentBuffer);
+  auto slice = MAKE_PTR(BufferSlice, silent->buffer.Bind(), AddressRange{0, 4});
+  BufferGuard guard(slice->buffer.Bind());
+  EXPECT_FALSE(guard.buffer);
+  EXPECT_TRUE(guard.bytes.empty());
+}
+
+TEST(BufferSliceTest, RejectsCycles) {
+  auto first = MAKE_PTR(BufferSlice);
+  auto second = MAKE_PTR(BufferSlice);
+  EXPECT_FALSE(first->source.Bind().CanConnect(first->buffer.Bind()));
+  EXPECT_TRUE(second->source.Bind().CanConnect(first->buffer.Bind()));
+  second->source->Connect(first->buffer.Bind());
+  EXPECT_FALSE(first->source.Bind().CanConnect(second->buffer.Bind()));
+}
+
+TEST(BufferSliceTest, SetRange) {
+  auto source = MAKE_PTR(CountingBuffer);
+  auto slice = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{0, 4});
+  uint32_t monitor = slice->monitor.load();
+  slice->SetRange({8, 12});
+  EXPECT_NE(slice->monitor.load(), monitor);
+  EXPECT_EQ(slice->GetRange().begin, 8);
+  EXPECT_EQ(slice->GetRange().end, 12);
+  BufferGuard guard(slice->buffer.Bind());
+  EXPECT_EQ(guard.bytes.data(), source->bytes + 8);
+  EXPECT_EQ(guard.bytes.size(), 4);
+}
+
+TEST(BufferSliceTest, CloneAndSerialize) {
+  auto source = MAKE_PTR(CountingBuffer);
+  auto slice = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{0x10, UINT64_MAX - 15});
+  Ptr<Object> copy = slice->Clone();
+  auto& slice_copy = dynamic_cast<BufferSlice&>(*copy);
+  EXPECT_EQ(slice_copy.GetRange().begin, 0x10);
+  EXPECT_EQ(slice_copy.GetRange().end, UINT64_MAX - 15);
+  EXPECT_FALSE(slice_copy.source->IsConnected());
+
+  rapidjson::StringBuffer json;
+  ObjectSerializer writer(json);
+  writer.StartObject();
+  slice->SerializeState(writer);
+  writer.EndObject();
+  auto loaded = MAKE_PTR(BufferSlice);
+  rapidjson::StringStream stream(json.GetString());
+  ObjectDeserializer d(stream);
+  Status status;
+  for (auto& key : ObjectView(d, status)) {
+    EXPECT_TRUE(loaded->DeserializeKey(d, key));
+  }
+  EXPECT_TRUE(OK(status)) << status.ToStr();
+  EXPECT_EQ(loaded->GetRange().begin, 0x10);
+  EXPECT_EQ(loaded->GetRange().end, UINT64_MAX - 15);
 }
 
 }  // namespace

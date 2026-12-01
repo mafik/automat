@@ -1249,8 +1249,9 @@ Locked<Buffer> MemMeld::Cropped::buffer_Impl::OnLock(Span<char>& bytes) {
   AddressRange selection;
   auto mem_meld = MemMeldAtChainEnd(*obj, selection);
   if (!mem_meld) return {};
-  Buffer buffer = mem_meld->buffer.Bind();
-  return buffer.table->lock(buffer, bytes);
+  bytes = mem_meld->mem_meld.ToLocal(selection.begin, selection.end - selection.begin);
+  if (bytes.empty()) bytes = mem_meld->mem_meld.Local();
+  return AcquireLocked(mem_meld->buffer.Bind());
 }
 
 AddressSpace::Region MemMeld::Cropped::address_space_Impl::OnFindLowerBound(uint64_t address) {

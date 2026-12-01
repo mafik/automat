@@ -5,6 +5,7 @@
 #include "crop_tool.hpp"
 #include "library_assembler.hpp"
 #include "library_beta_shelf.hpp"
+#include "library_buffer_slice.hpp"
 #include "library_data_offer.hpp"
 #include "library_ffmpeg.hpp"
 #include "library_file.hpp"
@@ -75,6 +76,7 @@ PrototypeLibrary::PrototypeLibrary() {
   index.Register<Switch>();
   index.Register<LinkedSwitch, HideInToolbar>(OnOff{});
   index.Register<SmallBuffer, HideInToolbar>(Buffer{});
+  index.Register<BufferSlice, HideInToolbar>();
   index.Register<ProgramLauncher, HideInToolbar>();
   index.Register<Process, HideInToolbar>();
   index.Register<MacroRecorder>();

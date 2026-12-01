@@ -66,7 +66,7 @@ Ptr<Object> Container::Table::DefaultExtract(Container self, Object& child) {
 
 Ptr<Object> Object::Clone() const {
   bool has_default_container = std::ranges::any_of(*BaseToc(), [](Interface::Table* table) {
-    auto* container = dyn_cast<Container::Table>(table);
+    auto* container = dyn_cast_if_present<Container::Table>(table);
     return container && container->has_default_state;
   });
   if (!has_default_container) return OnClone();

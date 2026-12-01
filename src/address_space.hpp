@@ -8,8 +8,6 @@
 #include "int.hpp"
 #include "interface.hpp"
 #include "object.hpp"
-#include "span.hpp"
-#include "vec.hpp"
 
 namespace automat {
 
@@ -26,7 +24,6 @@ struct AddressSpace : Interface {
     static bool classof(const Interface::Table* i) { return i->kind == Interface::kAddressSpace; }
 
     Region (*find_lower_bound)(AddressSpace, uint64_t address) = nullptr;
-    Size (*query_resident_pages)(AddressSpace, Span<char> bytes, Vec<uint8_t>& pages) = nullptr;
 
     constexpr Table(StrView name) : Interface::Table(Interface::kAddressSpace, name) {}
 
@@ -35,9 +32,6 @@ struct AddressSpace : Interface {
       Interface::Table::FillFrom<ImplT>();
       find_lower_bound = [](AddressSpace self, uint64_t address) -> Region {
         return static_cast<ImplT&>(self).OnFindLowerBound(address);
-      };
-      query_resident_pages = [](AddressSpace self, Span<char> bytes, Vec<uint8_t>& pages) -> Size {
-        return static_cast<ImplT&>(self).OnQueryResidentPages(bytes, pages);
       };
     }
   };

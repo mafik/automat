@@ -4,7 +4,8 @@
 
 Many objects hold bytes that other objects want to see: a Register holds the value of a machine
 register, an Instruction holds its immediate operand, a File holds the contents of a file, and a
-MemMeld holds a local view of the memory of another process. The observers (the Small Buffer) must
+MemMeld holds a local view of the memory of another process. The observers (the Small Buffer,
+the lenses of `docs/parrots/Memory Lenses.md`) must
 read these bytes, sometimes write them, and learn when they change, without knowing which object
 provides them. The providers differ in what must happen around an access: the register lives in a
 machine code controller whose thread may be executing, the immediate lives inside an LLVM
@@ -92,13 +93,12 @@ Instruction, a File) carries nothing of it, and an observer reads every Buffer t
 the bytes that `lock` of the Buffer of the same object returns, which is used while a guard of that
 Buffer exists, `size`, and the flags `writable` and `executable`.
 
-- `find_lower_bound(address)` returns the region that contains the address, or the next region
-  above it, or an empty region (`size` 0) when no region lies at or above the address. A walk over
-  all regions starts at 0 and asks again at the end of each answered region.
-- `query_resident_pages(bytes, pages)` resizes `pages` to the number of pages that `bytes` touches
-  (counted from the page that contains the first byte), stores 1 for each page that is present and
-  0 for each page that is not, and returns the page size, so that a reader can leave out the pages
-  that are not present (see below).
+`find_lower_bound(address)` returns the region that contains the address, cut to start at the
+address, or the next region above it, or an empty region (`size` 0) when no region lies at or above
+the address. A walk over all regions starts at 0 and asks again at the end of each answered region.
+A provider whose memory can be absent answers only with memory that is present, so a reader reads
+every byte of every region without a test of its own: the address space of a MemMeld answers runs of
+resident pages (see below).
 
 `AddressSpaceOf(buffer)` returns the address space that `address_space_idx` of a Buffer names, or
 an empty binding when the index is 0. A reader asks it of the Buffer that it is connected to and
@@ -237,34 +237,41 @@ which read as zeros (`docs/parrots/Mem Meld.md`). It takes no lock, because no l
 stop the target from writing, and returns its own buffer. It has no monitor, because the target
 writes at any time; its observers poll.
 
-Its `AddressSpace` answers the regions of the target from the region table of `automat::MemMeld`:
-`remote_address` is the remote address, `data` is the start of the local mirror of the region in the
-view, and `writable` and `executable` are the `PROT_WRITE` and `PROT_EXEC` bits of the protection of
-the mapping in the target. `query_resident_pages` calls `mincore` with `pages` as its result array,
-keeps the lowest bit of each byte, and returns the page size of the system; when `mincore` fails,
-every page is reported absent.
+Its `AddressSpace` answers runs of resident pages (`FindResidentLowerBound`,
+src/library_mem_meld.cpp). It walks the regions of the target in the region table of
+`automat::MemMeld` from the region that contains the address, and asks `mincore` about the pages of
+their local mirror in chunks of 1024 pages, whose results it keeps in an array on the stack. It
+returns the first run of resident pages at or above the address: `remote_address` and `data` are
+the start of the run, `size` is its length, and `writable` and `executable` are the `PROT_WRITE`
+and `PROT_EXEC` bits of the protection of the mapping in the target. A run ends at the first page
+that is not resident and at the end of its mapping, so two adjacent mappings give two runs. When
+`mincore` fails, a run that was found ends before the failed chunk, and without a run the rest of
+the mapping is skipped.
 
 ### Cropped MemMeld
 
 `library::MemMeld::Cropped` (src/library_mem_meld.hpp) exposes a `Buffer` and an `AddressSpace` for
 the address range selected by its `scissors` chain (`MemMeldAtChainEnd`,
 src/library_mem_meld.cpp). Its `lock` returns the `Buffer` of the `MemMeld` at the end of the chain
-as the buffer that holds the lock. When the composed selection lies inside one mapped region of the
-target, `bytes` are the local mirror of exactly the selected addresses (`automat::MemMeld::ToLocal`),
-so an observer that does not use `AddressSpace`, such as the Small Buffer, sees the selected bytes
-from offset 0. Otherwise `bytes` are the whole local view of the `MemMeld`, so that the `data`
-pointer of every clipped region lies inside `bytes`.
+as the buffer that holds the lock, and chooses `bytes` by the resident runs of the composed
+selection:
 
-Its `AddressSpace` queries the `AddressSpace` of that `MemMeld` and clips each returned region to
-the composed `AddressRange` of the chain: an address at or above the end of the selection produces
-an empty region, and a region that overlaps the selection has its `remote_address`, `data`, and
-`size` trimmed to the overlap. A reader therefore queries `AddressSpaceOf` on the `Buffer` to which
-it is connected and not on `guard.buffer`, whose `AddressSpace` belongs to the uncropped `MemMeld`.
-`query_resident_pages` forwards to the `AddressSpace` of the `MemMeld`. The buffer has no monitor,
+- When the first resident run starts at the start of the selection and no other resident run lies
+  in the selection, `bytes` are that run, so an observer that does not use `AddressSpace`, such as
+  the Small Buffer or a lens (`docs/parrots/Memory Lenses.md`), sees the selected bytes from offset
+  0 up to the first page that is not resident.
+- When the resident pages of the selection lie in another arrangement, `bytes` are the whole local
+  view of the `MemMeld`, so that the `data` pointer of every run lies inside `bytes`.
+- When no page of the selection is resident, `bytes` are empty.
+
+Its `AddressSpace` answers the resident runs of that `MemMeld` from the larger of the address and
+the start of the selection up to the end of the selection, so a run that overlaps the selection is
+cut to the overlap, and an address at or above the end of the selection produces an empty region. A
+reader therefore queries `AddressSpaceOf` on the `Buffer` to which it is connected and not on
+`guard.buffer`, whose `AddressSpace` belongs to the uncropped `MemMeld`. The buffer has no monitor,
 so observers poll continuously and observe changes to both the target memory and the cropped range.
-When the `scissors` chain does not reach a live `MemMeld`, `lock` returns an empty binding,
-`find_lower_bound` returns an empty region, and `query_resident_pages` clears `pages` and returns
-0. `library::File::Cropped` does not expose a `Buffer`.
+When the `scissors` chain does not reach a live `MemMeld`, `lock` returns an empty binding and
+`find_lower_bound` returns an empty region. `library::File::Cropped` does not expose a `Buffer`.
 
 ### Buffer Slice
 
@@ -303,13 +310,16 @@ Slice. The Cropped MemMeld selects by addresses of the target instead.
 The bytes of a MemMeld are the local mirror. Every reader of them must handle three facts:
 
 - A read of a mirror page that the target never wrote allocates that page in the memfd of the
-  target, and a read of a page of a file mapping beyond the end of the file raises `SIGBUS`.
+  target, and a read of a page of a file mapping beyond the end of the file raises `SIGBUS`. The
+  `AddressSpace` of a MemMeld and of a Cropped MemMeld therefore answers only runs of resident
+  pages, so a reader of its regions reads no page that is absent.
 - `mincore` reports whether a page lies in memory, not whether it lies within its file. For a file
   that the calling user neither owns nor may write, `mincore` reports every mapped page as
   resident, so a page beyond the end of such a file is not detected.
 - The target can unmap or truncate memory between a test of residency and the read, so a read can
   still fault. A reader must catch the fault with `ERROR_RECOVERY_TRY`
-  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent.
+  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. A lens reads its bytes inside
+  `ERROR_RECOVERY_TRY` and keeps its last picture after a fault.
 
 ## The Small Buffer
 
@@ -400,6 +410,12 @@ bytes can show them differently, and the interface carries no state of any obser
   `File::mutex` there would exclude `Append`, and would also block every other user of the mutex
   while a guard exists.
 - The Assembler's buffer has no monitor, so a Small Buffer connected to it ticks in every frame.
+- An observer that reads the bytes of a MemMeld without its `AddressSpace`, such as a lens or a
+  Small Buffer over a MemMeld or over a Cropped MemMeld whose bytes are the whole local view, reads
+  pages that are not resident, with the effects described in "Memory of another process".
+- `find_lower_bound` of a MemMeld asks `mincore` about every page between the address and the next
+  resident page, so a query above a large mapping without resident pages calls `mincore` once per
+  1024 pages of that mapping.
 - A register write while the thread is in the prologue reaches only the registers that the prologue
   has not loaded yet: the other registers are in the CPU already, and the epilogue writes them over
   `regs`.

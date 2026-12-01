@@ -738,12 +738,14 @@ because the shaft is itself a connection toy of the board (`docs/parrots/Boards.
 ### The buffer and the address space
 
 `library::MemMeld` exposes the local mirror through the interfaces `Buffer` and `AddressSpace`
-(`docs/parrots/Buffer.md`). The flag `writable` of a region states whether the target can write
-the memory, not whether the mirror can be written: the mirror of a memfd region is writable also
-where the target's protection is read-only. `library::MemMeld::Cropped` also exposes `Buffer` and
-`AddressSpace`: it passes `lock` and `query_resident_pages` on to the `MemMeld` at the end of its
-`scissors` chain, narrows the bytes that `lock` returns to the selection when the selection lies
-inside one mapped region, and clips the regions returned by `find_lower_bound` to the composed
+(`docs/parrots/Buffer.md`). `find_lower_bound` of the `AddressSpace` answers only runs of pages
+that `mincore` reports as resident in the mirror, so a reader of the regions reads no page that is
+absent. The flag `writable` of a region states whether the target can write the memory, not whether
+the mirror can be written: the mirror of a memfd region is writable also where the target's
+protection is read-only. `library::MemMeld::Cropped` also exposes `Buffer` and `AddressSpace`: it
+passes `lock` on to the `MemMeld` at the end of its `scissors` chain, narrows the bytes that `lock`
+returns to the resident run that starts at the start of the selection when no other resident run
+lies in the selection, and answers `find_lower_bound` with the resident runs inside the composed
 range of the chain.
 
 ### The shading

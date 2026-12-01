@@ -14,6 +14,7 @@
 #include "library_hotkey.hpp"
 #include "library_instruction_library.hpp"
 #include "library_key_presser.hpp"
+#include "library_lens.hpp"
 #include "library_macro_recorder.hpp"
 #include "library_mouse.hpp"
 #include "library_number.hpp"
@@ -77,6 +78,7 @@ PrototypeLibrary::PrototypeLibrary() {
   index.Register<LinkedSwitch, HideInToolbar>(OnOff{});
   index.Register<SmallBuffer, HideInToolbar>(Buffer{});
   index.Register<BufferSlice, HideInToolbar>();
+  index.Register<PictureLens, HideInToolbar>(Buffer{}, PictureFormat{});
   index.Register<ProgramLauncher, HideInToolbar>();
   index.Register<Process, HideInToolbar>();
   index.Register<MacroRecorder>();

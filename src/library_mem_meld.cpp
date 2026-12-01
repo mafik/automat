@@ -1245,69 +1245,77 @@ bool MemMeld::Cropped::DeserializeKey(ObjectDeserializer& d, StrView key) {
   return true;
 }
 
+static AddressSpace::Region FindResidentLowerBound(const automat::MemMeld& mem_meld, uint64_t begin,
+                                                   uint64_t end) {
+  static const uintptr_t kPageSize = sysconf(_SC_PAGESIZE);
+  if (begin >= end) return {};
+  uint8_t pages[1024];
+  const Size chunk_size = std::size(pages) * kPageSize;
+  automat::MemMeld::ReadGuard guard(mem_meld);
+  for (auto* region = guard.FindLowerBound(begin); region != nullptr && region->remote < end;
+       region = guard.FindLowerBound(region->remote + region->Size())) {
+    char* local = region->local.data();
+    char* first = local + (std::max<uint64_t>(begin, region->remote) - region->remote);
+    char* last =
+        local + (std::min<uint64_t>(region->remote + region->Size(), end) - region->remote);
+    auto Run = [&](char* run_begin, char* run_end) {
+      return AddressSpace::Region{
+          .remote_address = region->remote + (run_begin - local),
+          .data = run_begin,
+          .size = Size(run_end - run_begin),
+          .writable = (region->prot & PROT_WRITE) != 0,
+          .executable = (region->prot & PROT_EXEC) != 0,
+      };
+    };
+    char* run = nullptr;
+    char* first_page =
+        reinterpret_cast<char*>(reinterpret_cast<uintptr_t>(first) & ~(kPageSize - 1));
+    for (char* chunk = first_page; chunk < last; chunk += chunk_size) {
+      Size length = std::min<Size>(last - chunk, chunk_size);
+      if (mincore(chunk, length, pages) != 0) {
+        if (run != nullptr) return Run(run, chunk);
+        break;
+      }
+      for (Size i = 0; i * kPageSize < length; ++i) {
+        char* page = chunk + i * kPageSize;
+        bool resident = (pages[i] & 1) != 0;
+        if (resident && run == nullptr) run = std::max(page, first);
+        if (!resident && run != nullptr) return Run(run, page);
+      }
+    }
+    if (run != nullptr) return Run(run, last);
+  }
+  return {};
+}
+
 Locked<Buffer> MemMeld::Cropped::buffer_Impl::OnLock(Span<char>& bytes) {
   AddressRange selection;
   auto mem_meld = MemMeldAtChainEnd(*obj, selection);
   if (!mem_meld) return {};
-  bytes = mem_meld->mem_meld.ToLocal(selection.begin, selection.end - selection.begin);
-  if (bytes.empty()) bytes = mem_meld->mem_meld.Local();
+  auto run = FindResidentLowerBound(mem_meld->mem_meld, selection.begin, selection.end);
+  uint64_t run_end = run.remote_address + run.size;
+  if (run.size == 0) {
+    bytes = {};
+  } else if (run.remote_address == selection.begin &&
+             (run_end >= selection.end ||
+              FindResidentLowerBound(mem_meld->mem_meld, run_end, selection.end).size == 0)) {
+    bytes = {run.data, run.size};
+  } else {
+    bytes = mem_meld->mem_meld.Local();
+  }
   return AcquireLocked(mem_meld->buffer.Bind());
 }
 
 AddressSpace::Region MemMeld::Cropped::address_space_Impl::OnFindLowerBound(uint64_t address) {
   AddressRange selection;
   auto mem_meld = MemMeldAtChainEnd(*obj, selection);
-  if (!mem_meld || address >= selection.end) return {};
-  AddressSpace space = mem_meld->address_space.Bind();
-  auto region = space.table->find_lower_bound(space, std::max(address, selection.begin));
-  if (region.size == 0) return {};
-  uint64_t begin = std::max(region.remote_address, selection.begin);
-  uint64_t end = std::min(region.remote_address + region.size, selection.end);
-  if (begin >= end) return {};
-  region.data += begin - region.remote_address;
-  region.size = end - begin;
-  region.remote_address = begin;
-  return region;
-}
-
-Size MemMeld::Cropped::address_space_Impl::OnQueryResidentPages(Span<char> bytes,
-                                                                Vec<uint8_t>& pages) {
-  AddressRange selection;
-  auto mem_meld = MemMeldAtChainEnd(*obj, selection);
-  if (!mem_meld) {
-    pages.clear();
-    return 0;
-  }
-  AddressSpace space = mem_meld->address_space.Bind();
-  return space.table->query_resident_pages(space, bytes, pages);
+  if (!mem_meld) return {};
+  return FindResidentLowerBound(mem_meld->mem_meld, std::max(address, selection.begin),
+                                selection.end);
 }
 
 AddressSpace::Region MemMeld::address_space_Impl::OnFindLowerBound(uint64_t address) {
-  automat::MemMeld::ReadGuard guard(obj->mem_meld);
-  const auto* region = guard.FindLowerBound(address);
-  if (region == nullptr) return {};
-  return {
-      .remote_address = region->remote,
-      .data = region->local.data(),
-      .size = region->Size(),
-      .writable = (region->prot & PROT_WRITE) != 0,
-      .executable = (region->prot & PROT_EXEC) != 0,
-  };
-}
-
-Size MemMeld::address_space_Impl::OnQueryResidentPages(Span<char> bytes, Vec<uint8_t>& pages) {
-  static const uintptr_t kPageSize = sysconf(_SC_PAGESIZE);
-  uintptr_t begin = reinterpret_cast<uintptr_t>(bytes.data()) & ~(kPageSize - 1);
-  uintptr_t end = reinterpret_cast<uintptr_t>(bytes.data() + bytes.size());
-  Size page_count = (end - begin + kPageSize - 1) / kPageSize;
-  pages.resize(page_count);
-  if (page_count == 0) return kPageSize;
-  if (mincore(reinterpret_cast<void*>(begin), end - begin, pages.data()) != 0) {
-    std::fill(pages.begin(), pages.end(), 0);
-    return kPageSize;
-  }
-  for (auto& page : pages) page &= 1;
-  return kPageSize;
+  return FindResidentLowerBound(obj->mem_meld, address, UINT64_MAX);
 }
 
 std::unique_ptr<MemMeld::Toy> MemMeld::MakeToy(ui::Widget* parent) {

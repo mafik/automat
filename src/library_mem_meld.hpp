@@ -49,7 +49,6 @@ struct MemMeld : Object {
 
   DEF_INTERFACE(MemMeld, AddressSpace, address_space, "Address space")
   Region OnFindLowerBound(uint64_t address);
-  Size OnQueryResidentPages(Span<char> bytes, Vec<uint8_t>& pages);
   DEF_END(address_space);
 
   INTERFACES(process_tbl, start_tbl, croppable_tbl, buffer_tbl, address_space_tbl);
@@ -90,7 +89,6 @@ struct MemMeld::Cropped : Object {
 
   DEF_INTERFACE(Cropped, AddressSpace, address_space, "Address space")
   Region OnFindLowerBound(uint64_t address);
-  Size OnQueryResidentPages(Span<char> bytes, Vec<uint8_t>& pages);
   DEF_END(address_space);
 
   INTERFACES(scissors_tbl, croppable_tbl, buffer_tbl, address_space_tbl);

@@ -107,7 +107,7 @@ struct PipeWireNode : Object {
   ~PipeWireNode() override;
 
   StrView Name() const override { return "pipewire:node"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(PipeWireNode, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(PipeWireNode, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   void SerializeState(ObjectSerializer&) const override;
@@ -150,7 +150,7 @@ struct PipeWireNode : Object {
 // rebuild it.
 struct PipeWireShelf : Object {
   StrView Name() const override { return "PipeWire"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(PipeWireShelf); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(PipeWireShelf); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 

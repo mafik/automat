@@ -97,7 +97,7 @@ struct Instruction : Object {
   void Run();
 
   std::string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 
   struct Widget : Toy {
     constexpr static float kWidth = 63.5_mm;

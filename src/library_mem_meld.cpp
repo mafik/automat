@@ -1181,7 +1181,7 @@ std::unique_ptr<ArgumentToy> MemMeld::Cropped::scissors_Impl::OnMakeToy(ui::Widg
   return std::make_unique<MemMeldCropScissors>(parent, *obj);
 }
 
-Ptr<Object> MemMeld::Cropped::Clone() const {
+Ptr<Object> MemMeld::Cropped::OnClone() const {
   auto copy = MAKE_PTR(MemMeld::Cropped);
   auto lock = std::lock_guard(mutex);
   copy->range = range;

@@ -30,7 +30,7 @@ Sources::Sources() {}
 
 std::string_view Sources::Name() const { return "Sources"; }
 
-Ptr<Object> Sources::Clone() const { return MAKE_PTR(Sources); }
+Ptr<Object> Sources::OnClone() const { return MAKE_PTR(Sources); }
 
 void Sources::extract_files_Impl::OnRun() {
   // Extract all embedded files to the current directory

@@ -84,7 +84,7 @@ struct Timer : Object, TimerNotificationReceiver {
   void CancelTimer();
   void ShiftRange(int delta);
   StrView Name() const override { return "Timer"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   INTERFACES(running_tbl, run_tbl, cancel_tbl, next_tbl, duration_tbl, next_range_tbl,
              prev_range_tbl, readout_tbl);

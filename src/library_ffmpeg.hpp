@@ -77,7 +77,7 @@ struct MediaFile : Object {
   ~MediaFile() override;
 
   StrView Name() const override { return "avformat"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(MediaFile, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(MediaFile, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   void SerializeState(ObjectSerializer&) const override;
@@ -171,7 +171,7 @@ struct FfmpegDecoder : Object {
   ~FfmpegDecoder() override;
 
   StrView Name() const override { return "avcodec"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(FfmpegDecoder, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(FfmpegDecoder, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   // One send/receive round against the codec.

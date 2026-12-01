@@ -101,7 +101,7 @@ struct ProgramLauncher : Object {
   ~ProgramLauncher() override;
 
   StrView Name() const override { return "Program Launcher"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(ProgramLauncher, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(ProgramLauncher, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   std::string GetText() const override;          // argv joined with single spaces

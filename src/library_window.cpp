@@ -141,7 +141,7 @@ Window::~Window() {
   }
 }
 
-Ptr<Object> Window::Clone() const {
+Ptr<Object> Window::OnClone() const {
   auto ret = MAKE_PTR(Window);
   ret->captured_image = captured_image;
   ret->capture_time = capture_time;

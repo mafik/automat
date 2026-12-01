@@ -27,8 +27,6 @@ namespace automat {
 struct LocationWidget;
 struct Board;
 
-// Each Container holds its inner objects in Locations.
-//
 // Location specifies location & relations of an object.
 //
 // Locations provide common interface for working with Containers of various
@@ -239,7 +237,7 @@ struct Location : Object {
   }
   void SetNumber(double number);
 
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 };
 
 struct LocationWidget : ObjectToy {

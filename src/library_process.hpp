@@ -28,7 +28,7 @@ struct Process : Object {
   ~Process() override;
 
   StrView Name() const override { return "Process"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(Process, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Process, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 
   void SerializeState(ObjectSerializer&) const override;

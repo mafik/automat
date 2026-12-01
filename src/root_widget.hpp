@@ -67,7 +67,7 @@ extern constinit Interface::Table kCameraMenu;
 
 struct Camera : Object {
   StrView Name() const override { return "Camera"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(Camera); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Camera); }
 
   DEF_CAMERA_DIRECTION(up);
   DEF_CAMERA_DIRECTION(down);

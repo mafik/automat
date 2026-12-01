@@ -127,7 +127,7 @@ struct Window : public Object, ui::WindowWatcher {
   ~Window() override;
 
   std::string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 
   INTERFACES(capture_tbl, on_off_tbl, activate_tbl, deactivate_tbl, next_tbl, image_provider_tbl,

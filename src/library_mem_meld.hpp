@@ -59,7 +59,7 @@ struct MemMeld : Object {
   ~MemMeld() override;
   string_view Name() const override { return "MemMeld"sv; }
   // TODO: allow for non-copy-able objects?
-  Ptr<Object> Clone() const override { return MAKE_PTR(MemMeld, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(MemMeld, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   static std::unique_ptr<Toy> MakeDeadToy(ui::Widget* parent);
 
@@ -96,7 +96,7 @@ struct MemMeld::Cropped : Object {
   INTERFACES(scissors_tbl, croppable_tbl, buffer_tbl, address_space_tbl);
 
   StrView Name() const override { return "Cropped MemMeld"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
   void SerializeState(ObjectSerializer&) const override;
   bool DeserializeKey(ObjectDeserializer&, StrView key) override;

@@ -97,7 +97,7 @@ struct Gear : Object {
 
   ~Gear();
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(Gear); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Gear); }
 
   // Make sure that this member will receive sync notifications from the Sources in this SyncGroup.
   void AddSink(Command);

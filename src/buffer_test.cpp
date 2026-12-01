@@ -31,7 +31,7 @@ struct CountingBuffer : Object {
 
   INTERFACES(buffer_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(CountingBuffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(CountingBuffer); }
 };
 
 struct SilentBuffer : Object {
@@ -40,7 +40,7 @@ struct SilentBuffer : Object {
 
   INTERFACES(buffer_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(SilentBuffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(SilentBuffer); }
 };
 
 struct EmptyBuffer : Object {
@@ -56,7 +56,7 @@ struct EmptyBuffer : Object {
 
   INTERFACES(buffer_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(EmptyBuffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(EmptyBuffer); }
 };
 
 struct NotifyingBuffer : Object {
@@ -80,7 +80,7 @@ struct NotifyingBuffer : Object {
 
   INTERFACES(buffer_tbl, changed_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(NotifyingBuffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(NotifyingBuffer); }
 };
 
 struct Observer : Object {
@@ -92,7 +92,7 @@ struct Observer : Object {
 
   INTERFACES(run_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(Observer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Observer); }
 };
 
 struct ReadOnlyBuffer : Object {
@@ -108,7 +108,7 @@ struct ReadOnlyBuffer : Object {
 
   INTERFACES(buffer_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(ReadOnlyBuffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(ReadOnlyBuffer); }
 };
 
 struct PassingBuffer : Object {
@@ -129,7 +129,7 @@ struct PassingBuffer : Object {
 
   INTERFACES(buffer_tbl);
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(PassingBuffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(PassingBuffer); }
 };
 
 TEST(BufferTest, GuardLocksAndUnlocksWithoutWrite) {

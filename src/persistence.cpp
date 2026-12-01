@@ -9,6 +9,7 @@
 #include "argument.hpp"
 #include "automat.hpp"
 #include "casting.hpp"
+#include "container.hpp"
 #include "root_widget.hpp"
 #include "status.hpp"
 #include "virtual_fs.hpp"
@@ -133,6 +134,22 @@ void LoadState(ui::RootWidget& root_widget, Status& status) {
                 }
               } else {
                 d.Skip();
+              }
+            }
+          } else if (field == "containers") {
+            for (auto& container_name : ObjectView(d, status)) {
+              auto container =
+                  dyn_cast_if_present<Container>(object->InterfaceFromName(container_name));
+              if (!container) {
+                d.Skip();
+                continue;
+              }
+              for (auto i : ArrayView(d, status)) {
+                Str child_name;
+                d.Get(child_name, status);
+                if (auto* child = d.LookupObject(child_name)) {
+                  container.Insert(child->AcquirePtr());
+                }
               }
             }
           } else if (field == "hooks") {

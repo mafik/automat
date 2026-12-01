@@ -87,7 +87,7 @@ TesseractOCR::TesseractOCR(const TesseractOCR& other)
 
 std::string_view TesseractOCR::Name() const { return "Tesseract OCR"; }
 
-Ptr<Object> TesseractOCR::Clone() const { return MAKE_PTR(TesseractOCR, *this); }
+Ptr<Object> TesseractOCR::OnClone() const { return MAKE_PTR(TesseractOCR, *this); }
 
 struct TesseractWidget : ObjectToy, ui::PointerMoveCallback {
   void FillMenu(ui::Pointer& pointer, Menu& menu) override {

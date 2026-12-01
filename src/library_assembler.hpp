@@ -117,7 +117,7 @@ struct Register : Object {
 
   Register(WeakPtr<Assembler> assembler_weak, int register_index);
 
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 
   unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override {
     return make_unique<RegisterWidget>(parent, *this);
@@ -165,7 +165,7 @@ struct Assembler : Object {
   void OnUnlock(bool written);
   DEF_END(buffer);
 
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   INTERFACES(running_tbl, run_tbl, cancel_tbl, buffer_tbl, kRegistersMenu);
 
   Assembler();

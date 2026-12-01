@@ -38,14 +38,92 @@ objects when such a board exists (`MakeGearBetween`, src/sync.cpp). Timers are k
 (src/timer_thread.hpp), so an object on several boards has one schedule.
 
 The structural holders are `Location::object`, `Board::locations`, `Board::wallpaper`
-(docs/parrots/Boards.md), `Timeline::tracks`, `ProgramLauncher::launch`, and `Register::small_buffer`
+(docs/parrots/Boards.md), `Timeline::tracks`, `ProgramLauncher::launch`, `Register::small_buffer`
 and `Instruction::small_buffer`, the Small Buffer that a Register owns and that an Instruction owns
-when its opcode has an immediate (docs/parrots/Buffer.md). Every
+when its opcode has an immediate (docs/parrots/Buffer.md), and `Container::State::items`, the
+objects of every container with the default state (see Containers below). Every
 other reference to an Object stays a `Ptr`: locals, task
 targets, the locations dragged by a pointer, prototypes, the results of an owner walk. A `Ptr`
 keeps an object alive without becoming its owner, so an object held only by temporaries reports
 no owners. A holder becomes an `Owned` link exactly when a query for the object's owners should
 find it.
+
+## Containers
+
+The `Container` interface (src/container.hpp, src/container.cpp) lets generic code visit, insert
+and extract the objects that an Object owns without knowing the type of that Object. Its table
+has three entries: `each` visits the owned objects, `insert` adds an object, and `extract` removes
+an object and returns it. `PickUp` (src/object.cpp) uses `extract` to take an object out of the
+container that holds it and wraps the object in a new Location when it is not a Location already.
+
+### Containers with the default state
+
+An interface definition that provides none of `OnEach`, `OnInsert` and `OnExtract` receives the
+default state, `Container::State`: a mutex and a list of `Owned<Object>` links. The three table
+entries are then the default implementations, so an Object declares such a container with a
+`DEF_INTERFACE` block that has an empty body. `has_default_state` in the table is true for these
+containers.
+
+The default `each` copies the list as `Ptr`s under the mutex and calls the callback after it has
+released the mutex. The callback may therefore extract objects, walk owners or clone objects
+without a deadlock.
+
+The default `insert` refuses a null object, an object that the container already holds, and an
+object whose insertion would close a cycle of ownership. A cycle is detected by walking up from the
+container through `Object::Owners()`, including Locations and Boards, and looking for the inserted
+object. Cycles are refused because the objects of an ownership cycle keep each other alive and are
+never destroyed.
+
+### Custom containers
+
+An interface definition that provides any of `OnEach`, `OnInsert` and `OnExtract` is a custom
+container. It keeps its objects in typed members of its Object, such as `Owned<T>` links, and the
+interface definition derives from `Container::EmptyState` instead of `Container::State`, so the
+interface adds no bytes to the Object. A table entry without its handler stays null:
+`Container::Each` then visits no objects, `Container::Insert` and `Container::Extract` return false
+and null, and `Container::CanInsert` reports whether insertion is possible.
+
+### Saving and loading
+
+Only the containers with the default state are saved, because a custom container stores its
+objects in members that its Object saves together with the rest of its state.
+`ObjectSerializer::Serialize` (src/object.cpp) writes a `"containers"` member that maps the name of
+every non-empty container to the names of its objects. The objects are written as top-level
+entries of the file with their own state, links and containers. An object that is owned both by a
+Location and by a container is therefore written once. `LoadState` (src/persistence.cpp) creates
+every object in its first pass and inserts the named objects into their containers in its second
+pass, so such an object is loaded as one object with both owners. The containers keep the loaded
+objects alive after the deserializer releases its references.
+
+### Copying
+
+`Object::Clone` (src/container.cpp) copies an object together with the objects inside its
+containers with the default state. Each subclass implements the protected `Object::OnClone`, which
+copies one object and leaves the containers of the copy empty. `Clone` is not virtual and
+`OnClone` is protected in `Object`, so code that refers to an object as an `Object` copies it only
+with `Clone`, and every such copy includes the objects inside its containers.
+
+An object whose table of contents has no container with the default state is copied by one call
+of `OnClone`. `Clone` allocates no map for it and leaves its links as `OnClone` made them, so the
+copy of such an object costs one scan of its table of contents and the call of `OnClone`.
+
+For any other object, `Clone` calls `OnClone` and then copies every object that the containers with
+the default state hold, directly or through other such containers, into the matching containers of
+the copies. It walks the containers of the copied subgraph breadth first and keeps one local map
+from every original object to its copy. An object that several containers of the subgraph hold is
+copied once and inserted into each copied container. One map for the whole subgraph is necessary
+for links that cross several levels of nesting and for objects that several containers share.
+
+After the objects are copied, the links of every copied object are connected again. A link whose
+target was copied is connected to the copy of the target. A link of an inner object whose target
+lies outside the subgraph is connected to the same target, unless the `OnClone` implementation of
+the inner object has connected it already. The links of the outermost object that leave the
+subgraph are left as its `OnClone` implementation made them.
+
+An `OnClone` implementation that copies objects outside of containers, such as `Board::OnClone`,
+copies each of them with `Clone`. These calls may run inside another call of `Clone`, for example
+for a Board inside a container. Every call keeps its own map, so the containers of those copies are
+copied as well.
 
 ## Locking
 

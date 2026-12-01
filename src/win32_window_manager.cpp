@@ -989,7 +989,7 @@ AppWindow::~AppWindow() {
 
 void AppWindow::DecorationPreferenceChanged() { WakeToys(); }
 
-Ptr<Object> AppWindow::Clone() const {
+Ptr<Object> AppWindow::OnClone() const {
   auto window = MAKE_PTR(AppWindow, *this);
   LaunchClone(*this, *window);
   return window;

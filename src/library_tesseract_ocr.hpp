@@ -95,7 +95,7 @@ struct TesseractOCR : public Object {
 
   void Run();
   std::string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 
   INTERFACES(image_tbl, text_tbl, next_tbl, run_tbl, left_tbl, right_tbl, bottom_tbl, top_tbl,

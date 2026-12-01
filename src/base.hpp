@@ -44,7 +44,6 @@ using std::vector;
 
 struct Error;
 struct Object;
-struct Location;
 
 using NextArg = InterfaceArgument<Command, Interface::kNextArg>;
 
@@ -133,13 +132,6 @@ struct Text : Interface {
 
     ~Def() {}
   };
-};
-
-// Interface for objects that can hold other objects within.
-struct Container {
-  // Remove the given `descendant` from this object and return it wrapped in a (possibly newly
-  // created) Location.
-  virtual Ptr<Location> Extract(Object& descendant) = 0;
 };
 
 }  // namespace automat

@@ -16,6 +16,7 @@
 #include "automat.hpp"
 #include "base.hpp"
 #include "casting.hpp"
+#include "container.hpp"
 #include "control_flow.hpp"
 #include "drag_action.hpp"
 #include "font.hpp"
@@ -100,12 +101,16 @@ SkPath ObjectToy::Shape() const {
 std::unique_ptr<Action> PickUp(ui::Pointer& pointer, Location& location, Object& object) {
   if (location.object.Get() != &object) {
     Object& container_object = *location.object;
-    if (auto container = container_object.AsContainer()) {
-      if (auto extracted = container->Extract(object)) {
-        return std::make_unique<DragLocationAction>(pointer, std::move(extracted));
+    if (auto container = container_object.Find<Container>()) {
+      if (auto extracted = container.Extract(object)) {
+        auto extracted_location = dyn_cast<Location>(extracted);
+        if (!extracted_location) {
+          extracted_location = MAKE_PTR(Location);
+          extracted_location->InsertHere(std::move(extracted));
+        }
+        return std::make_unique<DragLocationAction>(pointer, std::move(extracted_location));
       } else {
-        LOG << "Unable to extract " << object.Name() << " from " << container_object.Name()
-            << " (no location)";
+        LOG << "Unable to extract " << object.Name() << " from " << container_object.Name();
       }
     } else {
       LOG << "Unable to extract " << object.Name() << " from " << container_object.Name()
@@ -304,7 +309,7 @@ Object::~Object() {
 
 static struct DeadObject : Object {
   DeadObject() { owning_refs.store(0, std::memory_order_relaxed); }
-  Ptr<Object> Clone() const override { return nullptr; }
+  Ptr<Object> OnClone() const override { return nullptr; }
 } dead_object_instance [[clang::no_destroy]];
 
 Object& dead_object = dead_object_instance;
@@ -532,7 +537,7 @@ void ObjectSerializer::Serialize(Object& start) {
     o->SerializeState(*this);
 
     {  // Serialize object parts
-      // ATM we only serialize Args
+      bool containers_opened = false;
       bool args_opened = false;  // used to lazily call StartObject
       for (auto* tab : *o->BaseToc()) {
         Argument arg = dyn_cast<Argument>(Interface(o, tab));
@@ -552,6 +557,31 @@ void ObjectSerializer::Serialize(Object& start) {
       }
       if (args_opened) {
         args_opened = false;
+        EndObject();
+      }
+      for (auto* tab : *o->BaseToc()) {
+        Container container = dyn_cast<Container>(Interface(o, tab));
+        if (!container || !container.table->has_default_state) continue;
+        Vec<Ptr<Object>> children;
+        container.Each([&](Object& child) {
+          children.push_back(child.AcquirePtr());
+          return LoopControl::Continue;
+        });
+        if (children.empty()) continue;
+        if (!containers_opened) {
+          containers_opened = true;
+          Key("containers");
+          StartObject();
+        }
+        Str container_name(container.Name());
+        Key(container_name);
+        StartArray();
+        for (auto& child : children) {
+          String(ResolveName(*child));
+        }
+        EndArray();
+      }
+      if (containers_opened) {
         EndObject();
       }
     }

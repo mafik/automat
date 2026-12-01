@@ -277,7 +277,7 @@ void KeyPresserWidget::FillMenu(ui::Pointer& pointer, Menu& menu) {
 
 KeyPresser::KeyPresser(ui::AnsiKey key) : key(key) {}
 string_view KeyPresser::Name() const { return "Key Presser"; }
-Ptr<Object> KeyPresser::Clone() const { return MAKE_PTR(KeyPresser, key); }
+Ptr<Object> KeyPresser::OnClone() const { return MAKE_PTR(KeyPresser, key); }
 
 std::unique_ptr<ObjectToy> KeyPresser::MakeToy(ui::Widget* parent) {
   auto w = std::make_unique<KeyPresserWidget>(parent, *this);

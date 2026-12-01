@@ -61,7 +61,7 @@ struct Lamp : Object {
   DEF_END(syncable);
 
   INTERFACES(on_off_tbl, switch_on_tbl, switch_off_tbl, syncable_tbl);
-  Ptr<Object> Clone() const override { return MAKE_PTR(Lamp, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Lamp, *this); }
 };
 
 struct Job : Object {
@@ -89,7 +89,7 @@ struct Job : Object {
   DEF_END(next);
 
   INTERFACES(run_tbl, cancel_tbl, next_tbl);
-  Ptr<Object> Clone() const override { return MAKE_PTR(Job); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Job); }
 
   void Finish() {
     is_running.store(false, std::memory_order_relaxed);
@@ -109,7 +109,7 @@ struct Step : Object {
   DEF_END(next);
 
   INTERFACES(run_tbl, next_tbl);
-  Ptr<Object> Clone() const override { return MAKE_PTR(Step); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Step); }
 };
 
 Sync::Table* SyncTableOf(Object& object, int idx) {

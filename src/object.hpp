@@ -25,7 +25,6 @@ namespace automat {
 struct Connection;
 struct Location;
 struct Pointer;
-struct Container;
 struct ObjectSerializer;
 struct ObjectDeserializer;
 struct ObjectToy;
@@ -156,8 +155,12 @@ struct Object : public ReferenceCounted {
   // Subclasses of Object should have a static `proto` field, holding their own
   // prototype instance. This prototype will be cloned when new objects are
   // created. See the `Board::Create` function for details.
-  virtual Ptr<Object> Clone() const = 0;
+  Ptr<Object> Clone() const;
 
+ protected:
+  virtual Ptr<Object> OnClone() const = 0;
+
+ public:
   // Release the memory occupied by this object.
   virtual ~Object();
 
@@ -175,8 +178,6 @@ struct Object : public ReferenceCounted {
 
   virtual std::string GetText() const { return ""; }
   virtual void SetText(std::string_view text) {}
-
-  virtual Container* AsContainer() { return nullptr; }
 
   void DecrementTocRefs();
 

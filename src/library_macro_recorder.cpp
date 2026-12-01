@@ -145,7 +145,7 @@ MacroRecorder::~MacroRecorder() {
 }
 
 string_view MacroRecorder::Name() const { return "Macro Recorder"sv; }
-Ptr<Object> MacroRecorder::Clone() const { return MAKE_PTR(MacroRecorder, *this); }
+Ptr<Object> MacroRecorder::OnClone() const { return MAKE_PTR(MacroRecorder, *this); }
 
 static void RecordOnOffEvent(MacroRecorder& macro_recorder, AnsiKey kb_key, PointerButton ptr_btn,
                              bool down) {

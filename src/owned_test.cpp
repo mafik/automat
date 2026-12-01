@@ -19,12 +19,12 @@ using testing::UnorderedElementsAre;
 namespace {
 
 struct Thing : Object {
-  Ptr<Object> Clone() const override { return MAKE_PTR(Thing); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Thing); }
 };
 
 struct Holder : Object {
   deque<Owned<Object>> held;
-  Ptr<Object> Clone() const override { return MAKE_PTR(Holder); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Holder); }
 };
 
 Vec<Object*> OwnersOf(Object& object) {

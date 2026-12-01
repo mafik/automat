@@ -472,7 +472,7 @@ void MouseButtonEvent::Run() {
 }
 string_view MouseButtonEvent::Name() const { return "Mouse Button Event"sv; }
 
-Ptr<Object> MouseButtonEvent::Clone() const { return MAKE_PTR(MouseButtonEvent, button, down); }
+Ptr<Object> MouseButtonEvent::OnClone() const { return MAKE_PTR(MouseButtonEvent, button, down); }
 audio::Sound& MouseButtonEvent::NextSound() {
   return down ? embedded::assets_SFX_mouse_down_wav : embedded::assets_SFX_mouse_up_wav;
 }
@@ -519,7 +519,7 @@ bool MouseButtonEvent::DeserializeKey(ObjectDeserializer& d, StrView key) {
 
 string_view MouseMove::Name() const { return "Mouse Move"; }
 
-Ptr<Object> MouseMove::Clone() const { return MAKE_PTR(MouseMove); }
+Ptr<Object> MouseMove::OnClone() const { return MAKE_PTR(MouseMove); }
 
 // A turtle with a pixelated cursor on its back
 struct MouseMoveWidget : MouseWidget {
@@ -615,10 +615,10 @@ void MouseMove::OnMouseMove(Vec2 vec) {
 }
 
 string_view MouseScrollY::Name() const { return "Scroll Y"; }
-Ptr<Object> MouseScrollY::Clone() const { return MAKE_PTR(MouseScrollY); }
+Ptr<Object> MouseScrollY::OnClone() const { return MAKE_PTR(MouseScrollY); }
 
 string_view MouseScrollX::Name() const { return "Scroll X"; }
-Ptr<Object> MouseScrollX::Clone() const { return MAKE_PTR(MouseScrollX); }
+Ptr<Object> MouseScrollX::OnClone() const { return MAKE_PTR(MouseScrollX); }
 
 struct MouseScrollYWidget : MouseWidgetBase {
   MouseScrollYWidget(ui::Widget* parent, Object& obj) : MouseWidgetBase(parent, obj) {}
@@ -794,7 +794,7 @@ std::unique_ptr<ObjectToy> Mouse::MakeToy(ui::Widget* parent) {
   return std::make_unique<MouseWidget>(parent, *this);
 }
 
-Ptr<Object> Mouse::Clone() const { return MAKE_PTR(Mouse); }
+Ptr<Object> Mouse::OnClone() const { return MAKE_PTR(Mouse); }
 
 struct MouseButtonPresserWidget : MouseWidgetBase {
   void FillMenu(ui::Pointer& pointer, Menu& menu) override {
@@ -873,7 +873,7 @@ MouseButtonPresser::MouseButtonPresser() : button(ui::PointerButton::Unknown) {}
 
 string_view MouseButtonPresser::Name() const { return "Mouse Button Presser"sv; }
 
-Ptr<Object> MouseButtonPresser::Clone() const { return MAKE_PTR(MouseButtonPresser, button); }
+Ptr<Object> MouseButtonPresser::OnClone() const { return MAKE_PTR(MouseButtonPresser, button); }
 
 std::unique_ptr<ObjectToy> MouseButtonPresser::MakeToy(ui::Widget* parent) {
   return std::make_unique<MouseButtonPresserWidget>(parent, *this);

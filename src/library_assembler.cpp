@@ -148,7 +148,7 @@ void Assembler::ExitCallback(mc::CodePoint code_point) {
   }
 }
 
-Ptr<Object> Assembler::Clone() const { return MAKE_PTR(Assembler); }
+Ptr<Object> Assembler::OnClone() const { return MAKE_PTR(Assembler); }
 
 Locked<Buffer> Assembler::buffer_Impl::OnLock(Span<char>& bytes) {
   if (obj->mc_controller == nullptr) return {};
@@ -794,7 +794,7 @@ Register::Register(WeakPtr<Assembler> assembler_weak, int register_index)
   small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
 }
 
-Ptr<Object> Register::Clone() const {
+Ptr<Object> Register::OnClone() const {
   return MAKE_PTR(Register, assembler_arg->FindObjectWeak(), register_index);
 }
 

@@ -238,7 +238,7 @@ LoopControl Instruction::Interfaces(const std::function<LoopControl(Interface)>&
 }
 
 string_view Instruction::Name() const { return "Instruction"; }
-Ptr<Object> Instruction::Clone() const { return MAKE_PTR(Instruction, *this); }
+Ptr<Object> Instruction::OnClone() const { return MAKE_PTR(Instruction, *this); }
 
 Locked<Buffer> Instruction::buffer_Impl::OnLock(Span<char>& bytes) {
   bytes = mc::ImmediateBytes(obj->mc_inst);

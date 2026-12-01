@@ -109,7 +109,7 @@ struct GeglOperation : Object {
   ~GeglOperation() override;
 
   StrView Name() const override { return op; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(GeglOperation, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(GeglOperation, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   void SerializeState(ObjectSerializer&) const override;
@@ -142,7 +142,7 @@ struct GeglOperation : Object {
 // the library's categories key.
 struct GeglShelf : Object {
   StrView Name() const override { return "GEGL"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(GeglShelf); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(GeglShelf); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 

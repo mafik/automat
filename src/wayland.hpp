@@ -86,7 +86,7 @@ struct WaylandSurface : Object {
   WaylandSurface(const WaylandSurface&) = delete;
 
   StrView Name() const override { return "Wayland Surface"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(WaylandSurface); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(WaylandSurface); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 
@@ -110,7 +110,7 @@ struct WaylandWindow : ClientWindow {
   void DecorationPreferenceChanged() override;
 
   StrView Name() const override { return "Wayland Window"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 

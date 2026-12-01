@@ -59,7 +59,7 @@ struct InstructionLibrary : Object {
   void Filter();
 
   std::string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   INTERFACES(scroll_tbl, pick_tbl);
 
   struct Widget : Toy, ui::PointerMoveCallback {

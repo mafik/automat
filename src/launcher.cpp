@@ -832,7 +832,7 @@ Vec<Str> Launch::TailLines(bool err, int max_lines, int max_columns) {
   return lines;
 }
 
-Ptr<Object> Launch::Clone() const {
+Ptr<Object> Launch::OnClone() const {
   Status status;
   Ptr<Object> src = source.Lock();
   Vec<Str> argv_copy;

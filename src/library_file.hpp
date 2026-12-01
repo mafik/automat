@@ -116,7 +116,7 @@ struct File : Object {
   ToC* BaseToc() const override { return &base_toc; }
 
   StrView Name() const override { return "File"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
@@ -153,7 +153,7 @@ struct File::Cropped : Object {
   INTERFACES(scissors_tbl, croppable_tbl);
 
   StrView Name() const override { return "Cropped File"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
   void SerializeState(ObjectSerializer&) const override;
   bool DeserializeKey(ObjectDeserializer&, StrView key) override;

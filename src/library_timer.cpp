@@ -173,7 +173,7 @@ Timer::Timer(const Timer& other)
 
 Timer::~Timer() { CancelScheduledAt(*this); }
 
-Ptr<Object> Timer::Clone() const { return MAKE_PTR(Timer, *this); }
+Ptr<Object> Timer::OnClone() const { return MAKE_PTR(Timer, *this); }
 
 void Timer::OnTimerNotification(time::SteadyPoint) {
   auto lock = std::lock_guard(mtx);
@@ -469,7 +469,7 @@ struct TimerHand : Object {
   std::atomic<int> draggers = 0;
 
   StrView Name() const override { return "Timer hand"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(TimerHand); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(TimerHand); }
 
   DEF_INTERFACE(TimerHand, Scalar, angle, "Hand")
   double OnGet() { return obj->degrees.load(std::memory_order_relaxed); }

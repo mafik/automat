@@ -54,7 +54,7 @@ struct X11Window : ClientWindow {
   void DecorationPreferenceChanged() override;
 
   StrView Name() const override { return "X11 Window"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 

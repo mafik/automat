@@ -402,7 +402,7 @@ Timeline::~Timeline() { CancelScheduledAt(*this); }
 
 string_view Timeline::Name() const { return "Timeline"; }
 
-Ptr<Object> Timeline::Clone() const { return MAKE_PTR(Timeline, *this); }
+Ptr<Object> Timeline::OnClone() const { return MAKE_PTR(Timeline, *this); }
 
 constexpr float kLcdFontSize = 1.5_mm;
 static Font& LcdFont() {

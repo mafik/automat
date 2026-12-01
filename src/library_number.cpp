@@ -95,7 +95,7 @@ Number::Number(double x) : value(x) {}
 Number::Number(const Number& other) : value(other.value) {}
 
 string_view Number::Name() const { return "Number"; }
-Ptr<Object> Number::Clone() const { return MAKE_PTR(Number, *this); }
+Ptr<Object> Number::OnClone() const { return MAKE_PTR(Number, *this); }
 
 string Number::GetText() const {
   char buffer[100];

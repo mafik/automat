@@ -28,7 +28,7 @@ SmallBuffer::SmallBuffer(Buffer target) { buffer->Connect(target); }
 
 string_view SmallBuffer::Name() const { return "Small Buffer"; }
 
-Ptr<Object> SmallBuffer::Clone() const {
+Ptr<Object> SmallBuffer::OnClone() const {
   auto ret = MAKE_PTR(SmallBuffer, buffer->FindInterface());
   ret->type = type;
   ret->size = size;

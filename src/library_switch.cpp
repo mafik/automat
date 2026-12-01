@@ -32,11 +32,13 @@ LinkedSwitch::LinkedSwitch(OnOff target) { on_off->Connect(target); }
 
 string_view LinkedSwitch::Name() const { return "Linked Switch"; }
 
-Ptr<Object> LinkedSwitch::Clone() const { return MAKE_PTR(LinkedSwitch, on_off->FindInterface()); }
+Ptr<Object> LinkedSwitch::OnClone() const {
+  return MAKE_PTR(LinkedSwitch, on_off->FindInterface());
+}
 
 string_view Switch::Name() const { return "Switch"; }
 
-Ptr<Object> Switch::Clone() const {
+Ptr<Object> Switch::OnClone() const {
   auto ret = MAKE_PTR(Switch);
   ret->current_state = current_state;
   return ret;

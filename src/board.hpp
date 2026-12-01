@@ -111,7 +111,7 @@ struct Board : Object {
 
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;
 
-  Ptr<Object> Clone() const override {
+  Ptr<Object> OnClone() const override {
     auto m = MAKE_PTR(Board);
     for (auto& my_it : locations) {
       auto& other_h = m->CreateEmpty();

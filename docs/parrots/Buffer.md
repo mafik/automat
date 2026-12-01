@@ -299,7 +299,7 @@ bytes can show them differently, and the interface carries no state of any obser
   `Instruction::UpdateToC` sets it to `mc::ImmediateSize` of the opcode, so the 8 bytes of the
   immediate hold a value of the size of the immediate, and `getImm()` equals the value in the type
   in which it was typed. `size` is not saved: an Instruction sets it from its opcode when the
-  opcode is loaded. `SmallBuffer::Clone` and the copy constructor of the Instruction copy it with
+  opcode is loaded. `SmallBuffer::OnClone` and the copy constructor of the Instruction copy it with
   the type.
 - `Register` and `Instruction` each own their Small Buffer through `Owned<SmallBuffer> small_buffer`
   (`docs/parrots/Object Ownership.md`), connected to their own buffer. A Register makes it in its

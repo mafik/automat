@@ -178,7 +178,7 @@ File::~File() {
   }
 }
 
-Ptr<Object> File::Clone() const {
+Ptr<Object> File::OnClone() const {
   auto lock = std::lock_guard(mutex);
   if (path.empty()) return MAKE_PTR(File);
   auto copy = MAKE_PTR(File, Basename(path));
@@ -688,7 +688,7 @@ std::unique_ptr<ArgumentToy> File::Cropped::scissors_Impl::OnMakeToy(ui::Widget*
   return std::make_unique<FileCropScissors>(parent, *obj);
 }
 
-Ptr<Object> File::Cropped::Clone() const {
+Ptr<Object> File::Cropped::OnClone() const {
   auto copy = MAKE_PTR(File::Cropped);
   auto lock = std::lock_guard(mutex);
   copy->rect = rect;

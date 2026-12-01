@@ -68,7 +68,7 @@ struct TfTensor : Object {
   ~TfTensor() override;
 
   StrView Name() const override { return "tf:tensor"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(TfTensor, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(TfTensor, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   // Reads the connected image and builds the tensor from it.
@@ -122,7 +122,7 @@ struct TfOp : Object {
   ~TfOp() override;
 
   StrView Name() const override { return op_name; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(TfOp, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(TfOp, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   // Runs the op on the producer's current tensor.

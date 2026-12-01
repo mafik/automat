@@ -36,7 +36,7 @@ Vec<GstFactoryInfo> ListGstFactories();
 // klass taxonomy.
 struct GStreamerShelf : Object {
   StrView Name() const override { return "GStreamer"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(GStreamerShelf); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(GStreamerShelf); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 
@@ -162,7 +162,7 @@ struct GStreamerElement : Object {
   ToC* BaseToc() const override { return &base_toc; }
 
   StrView Name() const override { return factory; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(GStreamerElement, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(GStreamerElement, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   void SerializeState(ObjectSerializer&) const override;
@@ -251,7 +251,7 @@ struct AppSinkBoundary : GStreamerElement {
   AppSinkBoundary() : GStreamerElement("appsink") {}
   AppSinkBoundary(const AppSinkBoundary& o) : GStreamerElement(o) {}
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(AppSinkBoundary, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(AppSinkBoundary, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   void ConfigureGstElement(void* gst_element) override;
@@ -288,7 +288,7 @@ struct AppSrcBoundary : GStreamerElement {
   AppSrcBoundary() : GStreamerElement("appsrc") {}
   AppSrcBoundary(const AppSrcBoundary& o) : GStreamerElement(o), image(o.image) {}
 
-  Ptr<Object> Clone() const override { return MAKE_PTR(AppSrcBoundary, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(AppSrcBoundary, *this); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   void ConfigureGstElement(void* gst_element) override;

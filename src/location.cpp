@@ -50,7 +50,7 @@ Location::Location(WeakPtr<Board> board) : board(std::move(board)) {}
 
 Ptr<Board> Location::LockBoard() const { return board.Lock(); }
 
-Ptr<Object> Location::Clone() const {
+Ptr<Object> Location::OnClone() const {
   auto clone = MAKE_PTR(Location);
   clone->placement = placement;
   clone->iconified = iconified;

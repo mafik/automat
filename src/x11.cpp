@@ -2879,7 +2879,7 @@ X11Window::~X11Window() {
 #endif
 }
 
-Ptr<Object> X11Window::Clone() const {
+Ptr<Object> X11Window::OnClone() const {
   auto win = MAKE_PTR(X11Window, *this);
   LaunchClone(*this, *win);
   return win;

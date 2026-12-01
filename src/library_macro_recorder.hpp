@@ -42,7 +42,7 @@ struct MacroRecorder : Object, ui::Keylogger, ui::Pointer::Logger {
   void StartRecording();
   void StopRecording();
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 
   INTERFACES(recording_tbl, start_recording_tbl, stop_recording_tbl, timeline_tbl);

@@ -1724,7 +1724,7 @@ WaylandWindow::~WaylandWindow() {
 #endif
 }
 
-Ptr<Object> WaylandWindow::Clone() const {
+Ptr<Object> WaylandWindow::OnClone() const {
   auto win = MAKE_PTR(WaylandWindow, *this);
   LaunchClone(*this, *win);
   return win;

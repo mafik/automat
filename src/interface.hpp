@@ -83,6 +83,7 @@ struct Interface {
     kStreamInput,
     kFdProvider,
     kObjectSource,
+    kContainer,
     kScalar,
     kText,
     kMenu,

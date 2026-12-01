@@ -18,7 +18,7 @@ struct Sources : Object {
   INTERFACES(extract_files_tbl);
 
   std::string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 
   void SerializeState(ObjectSerializer& writer) const override;

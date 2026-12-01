@@ -54,7 +54,7 @@ struct SmallBuffer : Object {
 
   SmallBuffer(Buffer);
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 
   void SerializeState(ObjectSerializer& writer) const override;
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;

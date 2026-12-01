@@ -17,7 +17,7 @@ struct Number : Object {
   Number(double x = 0);
   Number(const Number&);
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   string GetText() const override;
   void SetText(string_view text) override;

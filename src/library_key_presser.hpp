@@ -69,7 +69,7 @@ struct KeyPresser : Object, ui::Keylogger {
   KeyPresser(ui::AnsiKey = ui::AnsiKey::F);
   ~KeyPresser() override;
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   void StartMonitoring();
   void StopMonitoring();
   void Press();

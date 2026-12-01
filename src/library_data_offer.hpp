@@ -65,7 +65,7 @@ struct DataOffer : Object {
 #endif
 
   StrView Name() const override { return "Data Offer"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(DataOffer); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(DataOffer); }
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   int EntryCount() const { return (int)entry_count.load(std::memory_order_acquire); }

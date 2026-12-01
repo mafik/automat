@@ -113,7 +113,7 @@ struct Launch : Object {
   Vec<Str> TailLines(bool err, int max_lines, int max_columns);
 
   StrView Name() const override { return "Launch"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 };
 
 void LaunchRestoredWindows();

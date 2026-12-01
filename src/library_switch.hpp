@@ -27,7 +27,7 @@ struct LinkedSwitch : Object {
 
   LinkedSwitch(OnOff);
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 };
@@ -72,7 +72,7 @@ struct Switch : Object {
   Switch() = default;
 
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
 
   void SerializeState(ObjectSerializer& writer) const override;
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;

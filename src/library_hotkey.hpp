@@ -58,7 +58,7 @@ struct HotKey : Object, ui::KeyGrabber {
   void Enable();
   void Disable();
   void ToggleModifier(bool& modifier);
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   INTERFACES(next_tbl, enabled_tbl, enable_tbl, disable_tbl, toggle_ctrl_tbl, toggle_alt_tbl,
              toggle_shift_tbl, toggle_super_tbl, kSelectHotKey);

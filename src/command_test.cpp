@@ -38,7 +38,7 @@ struct Step : Object {
   DEF_END(next);
 
   INTERFACES(run_tbl, next_tbl);
-  Ptr<Object> Clone() const override { return MAKE_PTR(Step); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Step); }
 };
 
 struct Job : Object {
@@ -69,7 +69,7 @@ struct Job : Object {
   DEF_END(next);
 
   INTERFACES(running_tbl, run_tbl, cancel_tbl, next_tbl);
-  Ptr<Object> Clone() const override { return MAKE_PTR(Job); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Job); }
 };
 
 struct Lamp : Object {
@@ -94,7 +94,7 @@ struct Lamp : Object {
   DEF_END(next);
 
   INTERFACES(on_off_tbl, switch_on_tbl, switch_off_tbl, next_tbl);
-  Ptr<Object> Clone() const override { return MAKE_PTR(Lamp); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Lamp); }
 };
 
 void Execute(Object& object, Command::Table& command) {

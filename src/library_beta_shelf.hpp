@@ -14,7 +14,7 @@ extern constinit Interface::Table kPipelinesMenu;
 
 struct BetaShelf : Object {
   StrView Name() const override { return "Beta"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(BetaShelf, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(BetaShelf, *this); }
   INTERFACES(kFfmpegMenu, kTensorFlowMenu, kPipelinesMenu);
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };

@@ -25,7 +25,7 @@ extern constinit Interface::Table kMouseScrollMenu;
 // objects.
 struct Mouse : Object {
   string_view Name() const override { return "Mouse"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   INTERFACES(kMouseDownMenu, kMouseUpMenu, kMousePresserMenu, kMouseScrollMenu);
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
 };
@@ -44,7 +44,7 @@ struct MouseButtonEvent : Object {
 
   MouseButtonEvent(ui::PointerButton button, bool down) : button(button), down(down) {}
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   INTERFACES(run_tbl, next_tbl);
   audio::Sound& NextSound() override;
   void Run();
@@ -56,7 +56,7 @@ struct MouseButtonEvent : Object {
 
 struct MouseMove : Object {
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void OnMouseMove(Vec2);
 };
@@ -69,7 +69,7 @@ struct SinkRelativeFloat64 {
 struct MouseScrollY : Object, SinkRelativeFloat64 {
   SinCos rotation;
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void OnRelativeFloat64(double) override;
 };
@@ -77,7 +77,7 @@ struct MouseScrollY : Object, SinkRelativeFloat64 {
 struct MouseScrollX : Object, SinkRelativeFloat64 {
   SinCos rotation;
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void OnRelativeFloat64(double) override;
 };
@@ -112,7 +112,7 @@ struct MouseButtonPresser : Object {
   MouseButtonPresser();
   ~MouseButtonPresser() override;
   string_view Name() const override;
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   INTERFACES(next_tbl, click_tbl, state_tbl, press_tbl, release_tbl);
   void Click();
   void Press();

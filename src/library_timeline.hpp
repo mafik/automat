@@ -63,7 +63,7 @@ struct OnOffTrack : TrackBase {
 
   OnOffTrack(Str name) : TrackBase(std::move(name), {&on_off_tbl, &turn_on_tbl, &turn_off_tbl}) {}
   string_view Name() const override { return "On/Off Track"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(OnOffTrack, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(OnOffTrack, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void Splice(time::Duration current_offset, time::Duration splice_to) override;
   void UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
@@ -79,7 +79,7 @@ struct Vec2Track : TrackBase {
 
   Vec2Track(Str name) : TrackBase(std::move(name), {}) {}
   string_view Name() const override { return "Vec2 Track"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(Vec2Track, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Vec2Track, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void Splice(time::Duration current_offset, time::Duration splice_to) override;
   void UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
@@ -95,7 +95,7 @@ struct Float64Track : TrackBase {
 
   Float64Track(Str name) : TrackBase(std::move(name), {}) {}
   string_view Name() const override { return "Float64 Track"; }
-  Ptr<Object> Clone() const override { return MAKE_PTR(Float64Track, *this); }
+  Ptr<Object> OnClone() const override { return MAKE_PTR(Float64Track, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void Splice(time::Duration current_offset, time::Duration splice_to) override;
   void UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
@@ -207,7 +207,7 @@ struct Timeline : Object, TimerNotificationReceiver {
   string_view Name() const override;
   void Play();
   void Pause();
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   LoopControl Interfaces(const std::function<LoopControl(Interface)>& cb) override;
   void OnTimerNotification(time::SteadyPoint) override;

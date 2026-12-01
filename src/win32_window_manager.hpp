@@ -45,7 +45,7 @@ struct AppWindow : ClientWindow {
   void DecorationPreferenceChanged() override;
 
   StrView Name() const override { return "App Window"; }
-  Ptr<Object> Clone() const override;
+  Ptr<Object> OnClone() const override;
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
   void SerializeState(ObjectSerializer&) const override;
   bool DeserializeKey(ObjectDeserializer&, StrView key) override;

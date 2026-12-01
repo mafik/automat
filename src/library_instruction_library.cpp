@@ -163,7 +163,7 @@ void InstructionLibrary::Filter() {
 
 string_view InstructionLibrary::Name() const { return "Instruction Library"; }
 
-Ptr<Object> InstructionLibrary::Clone() const { return MAKE_PTR(InstructionLibrary); }
+Ptr<Object> InstructionLibrary::OnClone() const { return MAKE_PTR(InstructionLibrary); }
 
 constexpr float kRoseFanDegrees = 180;
 constexpr float kStartDist = 0;  // distance from the center, at which stalk starts

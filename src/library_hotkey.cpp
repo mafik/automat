@@ -115,7 +115,7 @@ HotKey::HotKey(const HotKey& other)
       windows(other.windows) {}
 
 string_view HotKey::Name() const { return "HotKey"; }
-Ptr<Object> HotKey::Clone() const { return MAKE_PTR(HotKey, *this); }
+Ptr<Object> HotKey::OnClone() const { return MAKE_PTR(HotKey, *this); }
 
 void HotKey::KeyGrabberKeyDown(ui::KeyGrab&) { ScheduleArgumentTargets(next.Bind()); }
 void HotKey::KeyGrabberKeyUp(ui::KeyGrab&) {}

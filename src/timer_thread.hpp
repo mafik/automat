@@ -9,19 +9,19 @@
 
 namespace automat {
 
-struct Location;
+struct Object;
 
 // Call this only once during startup. This starts a helper thread for timers. The thread will
 // run until the stop_token is set.
 void StartTimeThread(std::stop_token);
 
 struct TimerNotificationReceiver {
-  virtual void OnTimerNotification(Location&, time::SteadyPoint) = 0;
+  virtual void OnTimerNotification(time::SteadyPoint) = 0;
 };
 
-void ScheduleAt(Location&, time::SteadyPoint);
-void CancelScheduledAt(Location&);
-void CancelScheduledAt(Location&, time::SteadyPoint);
-StatusCode RescheduleAt(Location& here, time::SteadyPoint old_time, time::SteadyPoint new_time);
+void ScheduleAt(Object&, time::SteadyPoint);
+void CancelScheduledAt(Object&);
+void CancelScheduledAt(Object&, time::SteadyPoint);
+StatusCode RescheduleAt(Object&, time::SteadyPoint old_time, time::SteadyPoint new_time);
 
 }  // namespace automat

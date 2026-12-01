@@ -370,9 +370,7 @@ Float64Track& Timeline::AddFloat64Track(Str name) {
 void Timeline::AddTrack(Ptr<TrackBase>&& track) {
   track->timeline = this;
   tracks.emplace_back(*this, std::move(track));
-  if (auto h = HomeLocation()) {
-    h->InvalidateConnectionWidgets(true, true);
-  }
+  for (auto& loc : Locations()) loc->InvalidateConnectionWidgets(true, true);
   WakeToys();
 }
 
@@ -400,6 +398,8 @@ Timeline::Timeline(const Timeline& other)
   WakeToys();
 }
 
+Timeline::~Timeline() { CancelScheduledAt(*this); }
+
 string_view Timeline::Name() const { return "Timeline"; }
 
 Ptr<Object> Timeline::Clone() const { return MAKE_PTR(Timeline, *this); }
@@ -425,11 +425,7 @@ time::Duration Timeline::MaxTrackLength() const {
   return max_track_length;
 }
 
-void TimelineCancelScheduled(Timeline& t) {
-  if (auto h = t.HomeLocation()) {
-    CancelScheduledAt(*h);
-  }
-}
+void TimelineCancelScheduled(Timeline& t) { CancelScheduledAt(t); }
 
 // Schedule the timeline at the next timestamp AFTER `now`.
 void TimelineScheduleNextAfter(Timeline& t, time::SteadyPoint now) {
@@ -451,9 +447,7 @@ void TimelineScheduleNextAfter(Timeline& t, time::SteadyPoint now) {
       next_update = min(next_update, next_update_point);
     }
   }
-  if (auto h = t.HomeLocation()) {
-    ScheduleAt(*h, next_update);
-  }
+  ScheduleAt(t, next_update);
 }
 
 static void TimelineUpdateOutputs(Timeline& t, time::SteadyPoint started_at,
@@ -461,9 +455,7 @@ static void TimelineUpdateOutputs(Timeline& t, time::SteadyPoint started_at,
   for (auto& track : t.tracks) {
     auto* object = Argument(*track, track->arg_table).ObjectOrNull();
     if (object == nullptr) continue;
-    auto location = object->HomeLocation();
-    if (location == nullptr) continue;
-    track->UpdateOutput(*location, started_at, now);
+    track->UpdateOutput(*object, started_at, now);
   }
   t.WakeToys();
 }
@@ -2530,8 +2522,7 @@ void Float64Track::Splice(time::Duration current_offset, time::Duration splice_t
   TrackSplice(timestamps, values, current_offset, splice_to);
 }
 
-void Vec2Track::UpdateOutput(Location& target, time::SteadyPoint started_at,
-                             time::SteadyPoint now) {
+void Vec2Track::UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) {
   auto cmp = [started_at](time::Duration timestamp, time::SteadyPoint now) {
     return started_at + timestamp < now;
   };
@@ -2544,12 +2535,12 @@ void Vec2Track::UpdateOutput(Location& target, time::SteadyPoint started_at,
   if (next_update_at != now) {
     return;
   }
-  auto* mouse_move = dynamic_cast<MouseMove*>(target.Follow());
+  auto* mouse_move = dynamic_cast<MouseMove*>(&target);
   if (mouse_move) {
     mouse_move->OnMouseMove(values[next_update_i]);
   }
 }
-void Float64Track::UpdateOutput(Location& target, time::SteadyPoint started_at,
+void Float64Track::UpdateOutput(Object& target, time::SteadyPoint started_at,
                                 time::SteadyPoint now) {
   auto cmp = [started_at](time::Duration timestamp, time::SteadyPoint now) {
     return started_at + timestamp < now;
@@ -2563,7 +2554,7 @@ void Float64Track::UpdateOutput(Location& target, time::SteadyPoint started_at,
   if (next_update_at != now) {
     return;
   }
-  auto* sink = dynamic_cast<SinkRelativeFloat64*>(target.Follow());
+  auto* sink = dynamic_cast<SinkRelativeFloat64*>(&target);
   if (sink) {
     sink->OnRelativeFloat64(values[next_update_i]);
   }
@@ -2677,8 +2668,7 @@ void OnOffTrack::Splice(time::Duration current_offset, time::Duration splice_to)
   }
 }
 
-void OnOffTrack::UpdateOutput(Location& target, time::SteadyPoint started_at,
-                              time::SteadyPoint now) {
+void OnOffTrack::UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) {
   int i = 0;
   for (; i < timestamps.size(); ++i) {
     if (started_at + time::Duration(timestamps[i]) > now) {
@@ -2690,7 +2680,7 @@ void OnOffTrack::UpdateOutput(Location& target, time::SteadyPoint started_at,
   if (timeline->state != Timeline::kPlaying) {
     on = false;
   }
-  if (auto on_off = target.object->Find<OnOff>()) {
+  if (auto on_off = target.Find<OnOff>()) {
     if (on) {
       on_off.TurnOn();
     } else {
@@ -2701,7 +2691,7 @@ void OnOffTrack::UpdateOutput(Location& target, time::SteadyPoint started_at,
   }
 }
 
-void Timeline::OnTimerNotification(Location& here, time::SteadyPoint now) {
+void Timeline::OnTimerNotification(time::SteadyPoint now) {
   auto end_at = playing.started_at + time::Duration(MaxTrackLength());
   if (now >= end_at) {
     state = kPaused;

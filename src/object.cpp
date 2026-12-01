@@ -430,35 +430,29 @@ SmallVec<Ptr<Object>, 4> Object::Owners() {
   return result;
 }
 
-void Object::MakeHome(Object& owner) {
-  auto lock = std::lock_guard(owners_lock);
-  if (owners == nullptr) return;
-  OwnerLink* link = owners;
-  do {
-    if (link->owner == &owner) {
-      owners = link;
-      return;
+static void CollectLocations(Object& object, Vec<Object*>& visited, Vec<Ptr<Location>>& locations) {
+  for (auto& owner : object.Owners()) {
+    if (visited.Contains(owner.Get())) continue;
+    visited.push_back(owner.Get());
+    if (auto location = dyn_cast<Location>(owner)) {
+      locations.push_back(std::move(location));
+    } else {
+      CollectLocations(*owner, visited, locations);
     }
-    link = link->next;
-  } while (link != owners);
+  }
 }
 
-Ptr<Object> Object::HomeOwner() {
-  auto lock = std::lock_guard(owners_lock);
-  if (owners == nullptr) return nullptr;
-  OwnerLink* link = owners;
-  do {
-    if (link->owner->IncrementOwningRefsNonZero()) return Ptr<Object>(link->owner);
-    link = link->next;
-  } while (link != owners);
-  return nullptr;
+Vec<Ptr<Location>> Object::Locations() {
+  Vec<Ptr<Location>> locations;
+  Vec<Object*> visited = {this};
+  CollectLocations(*this, visited, locations);
+  return locations;
 }
 
-Ptr<Location> Object::HomeLocation() {
-  auto owner = HomeOwner();
-  if (owner == nullptr) return nullptr;
-  if (auto location = dyn_cast<Location>(owner)) return location;
-  return owner->HomeLocation();
+Ptr<Location> Object::AnyLocation() {
+  auto locations = Locations();
+  if (locations.empty()) return nullptr;
+  return std::move(locations.front());
 }
 
 constinit ToC& global_toc = toc_of<kMakeObject, kThisIsFine, kRun, kToggle, kSync>;
@@ -535,13 +529,6 @@ void ObjectSerializer::Serialize(Object& start) {
     StartObject();
     Key("type");
     String(type_name.data(), type_name.length());
-    if (auto home = o->HomeOwner()) {
-      if (auto location = dyn_cast<Location>(home)) home = location->LockBoard();
-      if (home) {
-        Key("home");
-        String(ResolveName(*home));
-      }
-    }
     o->SerializeState(*this);
 
     {  // Serialize object parts

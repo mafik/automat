@@ -31,7 +31,7 @@ struct TrackBase : Object {
   Timeline* timeline = nullptr;
   Vec<time::Duration> timestamps;
   virtual void Splice(time::Duration current_offset, time::Duration splice_to) = 0;
-  virtual void UpdateOutput(Location& target, time::SteadyPoint started_at,
+  virtual void UpdateOutput(Object& target, time::SteadyPoint started_at,
                             time::SteadyPoint now) = 0;
 
   // Each subtype must returns its own Widget derived from TrackBaseWidget.
@@ -66,7 +66,7 @@ struct OnOffTrack : TrackBase {
   Ptr<Object> Clone() const override { return MAKE_PTR(OnOffTrack, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void Splice(time::Duration current_offset, time::Duration splice_to) override;
-  void UpdateOutput(Location& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
+  void UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
 
   void SerializeState(ObjectSerializer& writer) const override;
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;
@@ -82,7 +82,7 @@ struct Vec2Track : TrackBase {
   Ptr<Object> Clone() const override { return MAKE_PTR(Vec2Track, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void Splice(time::Duration current_offset, time::Duration splice_to) override;
-  void UpdateOutput(Location& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
+  void UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
 
   void SerializeState(ObjectSerializer& writer) const override;
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;
@@ -98,7 +98,7 @@ struct Float64Track : TrackBase {
   Ptr<Object> Clone() const override { return MAKE_PTR(Float64Track, *this); }
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   void Splice(time::Duration current_offset, time::Duration splice_to) override;
-  void UpdateOutput(Location& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
+  void UpdateOutput(Object& target, time::SteadyPoint started_at, time::SteadyPoint now) override;
 
   void SerializeState(ObjectSerializer& writer) const override;
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;
@@ -203,13 +203,14 @@ struct Timeline : Object, TimerNotificationReceiver {
 
   Timeline();
   Timeline(const Timeline&);
+  ~Timeline();
   string_view Name() const override;
   void Play();
   void Pause();
   Ptr<Object> Clone() const override;
   std::unique_ptr<Toy> MakeToy(ui::Widget* parent) override;
   LoopControl Interfaces(const std::function<LoopControl(Interface)>& cb) override;
-  void OnTimerNotification(Location&, time::SteadyPoint) override;
+  void OnTimerNotification(time::SteadyPoint) override;
   OnOffTrack& AddOnOffTrack(Str name);
   Vec2Track& AddVec2Track(Str name);
   Float64Track& AddFloat64Track(Str name);

@@ -262,7 +262,7 @@ Timer, the `enabled` OnOff of HotKey); KeyPresser, which has two, lists `state` 
 `monitoring`. The left button is not answered by the object toy and falls through to
 `LocationWidget::FindOption` (src/location.cpp), which answers it with move.
 `LocationWidget::FillMenu` places move at N, delete at NW, iconify or deiconify at NE, copy at E,
-clone at W, make home at SE when the Location is not the object's home, and the Board at S.
+clone at W, and the Board at S.
 `BoardWidget::FillMenu` (src/board.cpp) places move at N, toggle frame at NE, the camera menu at
 S and, while the board has a wallpaper, `take_wallpaper` at W.
 `RootWidget::FindOption` (src/root_widget.cpp) maps the W, A, S and D keys to the direction OnOffs

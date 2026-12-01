@@ -189,28 +189,21 @@ void UpdateCode(automat::mc::Controller& controller,
   for (int i = 0; i < n; ++i) {
     automat::library::Instruction* obj_raw = instructions[i].get();
     const automat::mc::Inst* inst_raw = &obj_raw->mc_inst;
-    auto loc = obj_raw->HomeLocation();
-    int next = -1;
-    int jump = -1;
-    if (loc) {
-      auto FindInstruction = [obj_raw, &instructions, n](automat::Argument::Table& arg) -> int {
-        if (auto target = automat::Argument(*obj_raw, arg).Find()) {
-          if (auto* to_inst = dynamic_cast<automat::library::Instruction*>(target.object_ptr)) {
-            // Find the instruction in our sorted list
-            for (int j = 0; j < n; ++j) {
-              if (instructions[j].get() == to_inst) {
-                return j;
-              }
+    auto FindInstruction = [obj_raw, &instructions, n](automat::Argument::Table& arg) -> int {
+      if (auto target = automat::Argument(*obj_raw, arg).Find()) {
+        if (auto* to_inst = dynamic_cast<automat::library::Instruction*>(target.object_ptr)) {
+          // Find the instruction in our sorted list
+          for (int j = 0; j < n; ++j) {
+            if (instructions[j].get() == to_inst) {
+              return j;
             }
           }
         }
-        return -1;
-      };
-      next = FindInstruction(Instruction::next_tbl);
-      jump = FindInstruction(Instruction::jump_arg_tbl);
-    }
-    program[i].next = next;
-    program[i].jump = jump;
+      }
+      return -1;
+    };
+    program[i].next = FindInstruction(Instruction::next_tbl);
+    program[i].jump = FindInstruction(Instruction::jump_arg_tbl);
   }
   for (int i = 0; i < n; ++i) {
     Instruction* obj_raw = instructions[i].get();
@@ -222,12 +215,11 @@ void UpdateCode(automat::mc::Controller& controller,
 }
 
 // Returning arrays of Ptrs is really bad but it seems to be necessary here.
-std::vector<Ptr<Instruction>> FindInstructions(Location& assembler_loc) {
+std::vector<Ptr<Instruction>> FindInstructions(Assembler& assembler) {
   std::vector<Ptr<Instruction>> instructions;
   // Find all Instructions that are connected to this Assembler via assembler_arg
   // We take advantage of instructions_weak, which is the reverse pointer of assembler_arg
-  auto* assembler = dynamic_cast<Assembler*>(assembler_loc.Follow());
-  for (auto& inst_weak : assembler->instructions_weak) {
+  for (auto& inst_weak : assembler.instructions_weak) {
     auto inst = inst_weak.Lock();
     if (inst) {
       instructions.emplace_back(std::move(inst));
@@ -237,11 +229,7 @@ std::vector<Ptr<Instruction>> FindInstructions(Location& assembler_loc) {
 }
 
 void Assembler::UpdateMachineCode() {
-  auto location = HomeLocation();
-  if (!location) {
-    return;
-  }
-  auto instructions = FindInstructions(*location);
+  auto instructions = FindInstructions(*this);
   Status status;
   if (mc_controller == nullptr) {
     ERROR_ONCE << "Unable to update Assembler: no mc_controller";

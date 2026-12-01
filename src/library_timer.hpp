@@ -79,6 +79,7 @@ struct Timer : Object, TimerNotificationReceiver {
 
   Timer();
   Timer(const Timer&);
+  ~Timer();
   void StartTimer();
   void CancelTimer();
   void ShiftRange(int delta);
@@ -88,7 +89,7 @@ struct Timer : Object, TimerNotificationReceiver {
   INTERFACES(running_tbl, run_tbl, cancel_tbl, next_tbl, duration_tbl, next_range_tbl,
              prev_range_tbl, readout_tbl);
   void Updated(WeakPtr<Object>& updated) override;
-  void OnTimerNotification(Location&, time::SteadyPoint) override;
+  void OnTimerNotification(time::SteadyPoint) override;
 
   void SerializeState(ObjectSerializer& writer) const override;
   bool DeserializeKey(ObjectDeserializer& d, StrView key) override;

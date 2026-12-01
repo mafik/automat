@@ -294,7 +294,7 @@ void ClientArrivals::Process() {
     auto& win = *w;
     Ptr<Object> source = launch ? launch->source.Lock() : nullptr;
     if (!beside) beside = source;
-    Ptr<Location> beside_location = beside ? beside->HomeLocation() : nullptr;
+    Ptr<Location> beside_location = beside ? beside->AnyLocation() : nullptr;
     if (source && !win.launcher->IsConnected()) {
       win.launcher->Connect(Interface(source.get(), nullptr));
     }

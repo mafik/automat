@@ -134,11 +134,7 @@ struct Location : Object {
   void OnRun() { obj->Deiconify(); }
   DEF_END(deiconify);
 
-  DEF_INTERFACE(Location, Command, make_home, "Make Home")
-  void OnRun() { obj->object->MakeHome(*obj); }
-  DEF_END(make_home);
-
-  INTERFACES(move_tbl, copy_tbl, clone_tbl, remove_tbl, iconify_tbl, deiconify_tbl, make_home_tbl);
+  INTERFACES(move_tbl, copy_tbl, clone_tbl, remove_tbl, iconify_tbl, deiconify_tbl);
 
   explicit Location(WeakPtr<Board> board = {});
   ~Location();

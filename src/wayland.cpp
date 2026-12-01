@@ -1593,7 +1593,7 @@ void Tick() {
   for (auto& [w, launch] : appeared) {
     auto& win = *w;
     Ptr<Object> source = launch ? launch->source.Lock() : nullptr;
-    Ptr<Location> source_location = source ? source->HomeLocation() : nullptr;
+    Ptr<Location> source_location = source ? source->AnyLocation() : nullptr;
     if (source && !win.launcher->IsConnected()) {
       win.launcher->Connect(Interface(source.get(), nullptr));
     }

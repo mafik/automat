@@ -32,7 +32,6 @@
 #include "raycast.hpp"
 #include "root_widget.hpp"
 #include "time.hpp"
-#include "timer_thread.hpp"
 #include "ui_connection_widget.hpp"
 #include "widget.hpp"
 
@@ -66,7 +65,6 @@ Location::~Location() {
   for (auto other : observing_updates) {
     other->update_observers.erase(this);
   }
-  CancelScheduledAt(*this);
 }
 
 std::unique_ptr<ObjectToy> Location::MakeToy(ui::Widget* parent) {
@@ -736,9 +734,6 @@ void LocationWidget::FillMenu(ui::Pointer&, Menu& menu) {
   }
   menu.Place(E, loc->copy.Bind());
   menu.Place(W, loc->clone.Bind());
-  if (loc->object && loc->object->HomeLocation() != loc) {
-    menu.Place(SE, loc->make_home.Bind());
-  }
   if (auto board = loc->LockBoard()) menu.Place(S, Interface(*board));
 }
 

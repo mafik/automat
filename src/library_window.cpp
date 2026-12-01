@@ -606,9 +606,7 @@ void Window::Capture() {
 #endif
   WakeToys();
 
-  if (auto location = HomeLocation()) {
-    location->ScheduleUpdate();
-  }
+  for (auto& loc : Locations()) loc->ScheduleUpdate();
 }
 
 void Window::WindowWatcherForegroundChanged(ui::WindowWatching&, os::WindowHandle window) {
@@ -716,7 +714,7 @@ std::unique_ptr<ui::Widget> Window::process_Impl::OnMakeIcon(ui::Widget* parent)
 
 void Window::syncable_Impl::OnSync() {
   if (obj->window_watching) return;  // Already watching
-  if (obj->HomeLocation()) {
+  if (obj->AnyLocation()) {
     ui::root_widget->window->BeginWindowWatching(&*obj, &obj->window_watching);
   }
 }

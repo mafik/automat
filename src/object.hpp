@@ -260,11 +260,9 @@ struct Object : public ReferenceCounted {
 
   SmallVec<Ptr<Object>, 4> Owners();
 
-  Ptr<Object> HomeOwner();
+  Vec<Ptr<Location>> Locations();
 
-  void MakeHome(Object& owner);
-
-  Ptr<Location> HomeLocation();
+  Ptr<Location> AnyLocation();
 };
 
 extern Object& dead_object;

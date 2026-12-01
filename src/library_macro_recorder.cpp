@@ -149,7 +149,7 @@ Ptr<Object> MacroRecorder::Clone() const { return MAKE_PTR(MacroRecorder, *this)
 
 static void RecordOnOffEvent(MacroRecorder& macro_recorder, AnsiKey kb_key, PointerButton ptr_btn,
                              bool down) {
-  auto macro_recorder_loc = macro_recorder.HomeLocation();
+  auto macro_recorder_loc = macro_recorder.AnyLocation();
   auto board = macro_recorder_loc ? macro_recorder_loc->LockBoard() : nullptr;
   if (board == nullptr) {
     FATAL << "MacroRecorder must be placed on a Board";
@@ -205,7 +205,9 @@ static void RecordOnOffEvent(MacroRecorder& macro_recorder, AnsiKey kb_key, Poin
     Location& on_off_loc = make_fn();
     on_off_loc.Iconify();
     Argument::Table& track_arg = timeline->tracks.back()->arg_table;
-    if (auto timeline_loc = timeline->HomeLocation()) {
+    auto timeline_loc = board->LocationOrNull(*timeline);
+    if (!timeline_loc) timeline_loc = timeline->AnyLocation();
+    if (timeline_loc) {
       on_off_loc.placement = Location::PlaceAhead{timeline_loc->AcquireWeakPtr(), &track_arg};
     }
     AnimateGrowFrom(*macro_recorder_loc, on_off_loc);
@@ -313,7 +315,7 @@ static void RecordDelta(MacroRecorder& recorder, const char* track_name,
     auto track_ptr = MAKE_PTR(TrackT, track_name);
     timeline->AddTrack(std::move(track_ptr));
     track_index = timeline->tracks.size() - 1;
-    auto recorder_loc = recorder.HomeLocation();
+    auto recorder_loc = recorder.AnyLocation();
     auto board = recorder_loc ? recorder_loc->LockBoard() : nullptr;
     if (board == nullptr) {
       FATAL << "MacroRecorder must be placed on a Board";
@@ -323,7 +325,9 @@ static void RecordDelta(MacroRecorder& recorder, const char* track_name,
     receiver_loc.Iconify();
     Argument::Table& track_arg = timeline->tracks.back()->arg_table;
 
-    if (auto timeline_loc = timeline->HomeLocation()) {
+    auto timeline_loc = board->LocationOrNull(*timeline);
+    if (!timeline_loc) timeline_loc = timeline->AnyLocation();
+    if (timeline_loc) {
       receiver_loc.placement = Location::PlaceAhead{timeline_loc->AcquireWeakPtr(), &track_arg};
     }
     AnimateGrowFrom(*recorder_loc, receiver_loc);

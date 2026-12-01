@@ -300,14 +300,26 @@ static Sync::Table& FindOrMakeSyncTable(Command command) {
 
 static Ptr<Gear> MakeGearBetween(Object& object, Object& other) {
   auto gear = MAKE_PTR(Gear);
-  auto home = object.HomeLocation();
-  Ptr<Board> board = home ? home->LockBoard() : nullptr;
-  if (!board) board = DefaultBoard().AcquirePtr();
+  Ptr<Location> object_loc, other_loc;
+  Ptr<Board> board;
+  for (auto& loc : object.Locations()) {
+    board = loc->LockBoard();
+    if (!board) continue;
+    other_loc = board->LocationOrNull(other);
+    if (!other_loc) continue;
+    object_loc = loc;
+    break;
+  }
+  if (!object_loc) {
+    object_loc = object.AnyLocation();
+    board = object_loc ? object_loc->LockBoard() : nullptr;
+    if (!board) board = DefaultBoard().AcquirePtr();
+    other_loc = board->LocationOrNull(other);
+  }
   auto& location = board->Insert(gear);
-  if (home) {
-    auto other_home = board->LocationOrNull(other);
-    location.placement = Location::PlaceBetween{home->AcquireWeakPtr(),
-                                                (other_home ? other_home : home)->AcquireWeakPtr()};
+  if (object_loc) {
+    location.placement = Location::PlaceBetween{
+        object_loc->AcquireWeakPtr(), (other_loc ? other_loc : object_loc)->AcquireWeakPtr()};
   }
   board->WakeToys();
   return gear;

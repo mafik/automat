@@ -74,9 +74,7 @@ static void TimerFinished(Object& object, SteadyPoint scheduled_time) {
     ERROR << "Timer notification sent to an object which cannot receive it";
     return;
   }
-  if (auto location = object.HomeLocation()) {
-    timer->OnTimerNotification(*location, scheduled_time);
-  }
+  timer->OnTimerNotification(scheduled_time);
 }
 
 struct TimerFinishedTask : Task {
@@ -92,16 +90,16 @@ struct TimerFinishedTask : Task {
   }
 };
 
-void ScheduleAt(Location& here, SteadyPoint time) {
+void ScheduleAt(Object& object, SteadyPoint time) {
   std::unique_lock<std::mutex> lck(mtx);
-  tasks.emplace(time, new TimerFinishedTask(here.object->AcquireWeakPtr(), time));
+  tasks.emplace(time, new TimerFinishedTask(object.AcquireWeakPtr(), time));
   cv.notify_all();
 }
 
-void CancelScheduledAt(Location& here) {
+void CancelScheduledAt(Object& object) {
   std::unique_lock<std::mutex> lck(mtx);
   for (auto it = tasks.begin(); it != tasks.end();) {
-    if (it->second->target.lock().get() == here.object.Get()) {
+    if (it->second->target == &object) {
       it = tasks.erase(it);
     } else {
       ++it;
@@ -110,11 +108,11 @@ void CancelScheduledAt(Location& here) {
   cv.notify_all();
 }
 
-void CancelScheduledAt(Location& here, SteadyPoint time) {
+void CancelScheduledAt(Object& object, SteadyPoint time) {
   std::unique_lock<std::mutex> lck(mtx);
   auto [a, b] = tasks.equal_range(time);
   for (auto it = a; it != b; ++it) {
-    if (it->second->target.lock().get() == here.object.Get()) {
+    if (it->second->target == &object) {
       tasks.erase(it);
       break;
     }
@@ -122,11 +120,11 @@ void CancelScheduledAt(Location& here, SteadyPoint time) {
   cv.notify_all();
 }
 
-StatusCode RescheduleAt(Location& here, SteadyPoint old_time, SteadyPoint new_time) {
+StatusCode RescheduleAt(Object& object, SteadyPoint old_time, SteadyPoint new_time) {
   std::unique_lock<std::mutex> lck(mtx);
   auto [a, b] = tasks.equal_range(old_time);
   for (auto it = a; it != b; ++it) {
-    if (it->second->target.lock().get() == here.object.Get()) {
+    if (it->second->target == &object) {
       static_cast<TimerFinishedTask*>(it->second.get())->scheduled_time = new_time;
       auto tmp = std::move(it->second);
       tasks.erase(it);

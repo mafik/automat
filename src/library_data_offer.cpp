@@ -388,10 +388,17 @@ void DataOffer::EndDragAction(ui::Pointer& mouse) {
 
 void DataOffer::TryFinishDrop() {
   if (cancelled.load(std::memory_order_relaxed)) return;
-  Ptr<Location> home = HomeLocation();
   ui::Pointer* mouse = ui::root_widget->window->MouseOrNull();
   DragLocationAction* drag = mouse ? DragOf(*mouse) : nullptr;
-  if (drag && !drag->locations.Contains(home)) drag = nullptr;
+  auto locations = Locations();
+  Ptr<Location> location = locations.empty() ? nullptr : locations.front();
+  for (auto& candidate : locations) {
+    if (drag && drag->locations.Contains(candidate)) {
+      location = candidate;
+      break;
+    }
+  }
+  if (drag && !drag->locations.Contains(location)) drag = nullptr;
   int n = EntryCount();
   for (int i = 0; i < n; ++i) {
     Entry& e = entries[i];
@@ -405,9 +412,9 @@ void DataOffer::TryFinishDrop() {
     loc->InsertHere(std::move(file));
     if (drag) {
       drag->AddToGroup(std::move(loc));
-    } else if (auto board = home ? home->LockBoard() : nullptr) {
+    } else if (auto board = location ? location->LockBoard() : nullptr) {
       loc->board = board->AcquireWeakPtr();
-      loc->placement = Location::Direct{home->PeekPosition() + Vec2(6_mm, -6_mm)};
+      loc->placement = Location::Direct{location->PeekPosition() + Vec2(6_mm, -6_mm)};
       {
         auto lock = std::lock_guard(engine.mutex);
         board->locations.emplace(board->locations.begin(), *board, loc);
@@ -416,9 +423,9 @@ void DataOffer::TryFinishDrop() {
     }
   }
   if (!Done()) return;
-  if (home && !HasError(*this)) {
-    if (!(drag && drag->RemoveFromGroup(*home))) {
-      if (auto board = home->LockBoard()) board->Extract(*home);
+  if (location && !HasError(*this)) {
+    if (!(drag && drag->RemoveFromGroup(*location))) {
+      if (auto board = location->LockBoard()) board->Extract(*location);
     }
   }
   if (!dropped) return;

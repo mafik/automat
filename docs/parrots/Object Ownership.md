@@ -4,10 +4,9 @@
 
 An Object can be held by several owners at once: a Location on every board that shows it, a
 Timeline for each of its tracks, a Program Launcher for its launch. Objects need to find their
-owners: to reach the board they are placed on, to schedule work keyed by their Location, to wake
-the connection widgets of the boards they appear on. Scanning every board for the owner does not
-scale to the intended size of Automat (millions of objects, most of them nested inside others),
-and a scan needs a global lock.
+owners: to reach the boards they are placed on and to wake the connection widgets of the boards
+they appear on. Scanning every board for the owner does not scale to the intended size of Automat
+(millions of objects, most of them nested inside others), and a scan needs a global lock.
 
 ## Owner links
 
@@ -20,25 +19,23 @@ place when it is moved, so links can live in a `deque` or a `Vec` whose elements
 not copyable, because a copy would register the same owner twice. Unlike `Ptr`, a link is not
 trivially relocatable.
 
-Owners are listed in the order in which they took the object, and the first owner is the object's
-home (`Object::HomeOwner()`). `Object::HomeLocation()` follows first owners until it reaches a
-Location: an object on boards answers with the Location on its home board, a nested object with the
-home Location of its container. `Board::LocationOrNull` returns the owner Location that belongs to
-the given board. Both replace scans of `engine.boards`.
+Owners are listed in the order in which they took the object. All owners are equal peers: no owner
+has a role that the other owners lack, and no operation reorders the list. `Object::Locations()`
+walks up from the object through `Object::Owners()` and returns every Location that owns the object,
+either directly or through containers, such as the Timeline that owns a track. The walk stops at
+each Location and visits every object once, so an object that is reached through several paths or
+through a cycle of containers yields each Location once. `Object::AnyLocation()` returns one of
+these Locations, or null when the object has none. `Board::LocationOrNull` returns the owner
+Location that belongs to the given board. These queries need no scan of `engine.boards`.
 
-The home is where the object's consequences appear: a missing argument target, a Gear, a window
-opened by a launch. One object has exactly one home, so a creation lands on one board, the way one
-line of source belongs to one file, whether the user is looking at that board or the engine runs
-without a window. By default the home is the first board the object was placed on. `Make Home` in
-a Location's menu (`Location::make_home`, src/location.hpp) is offered on every Location that is
-not the home and moves the home there by rotating the owner list (`Object::MakeHome`), so links of
-the other owners keep their relative order.
-
-Link order does not survive a reload on its own, because boards and their locations are stored in
-z-order. Every serialized object therefore records its home after its type: the name of the home
-board, or of the containing object when the first owner is not a Location. After all objects and
-boards are loaded, `LoadState` (src/persistence.cpp) rotates each owner list back to the recorded
-home.
+Because no Location is preferred, each caller chooses the Locations that fit its purpose. A change
+that concerns every board, such as a scheduled update of observers or the invalidation of
+connection widgets, is applied to every Location from `Object::Locations()`. A new object that
+belongs next to an existing object, such as a missing argument target or a window opened by a
+launch, is placed next to `Object::AnyLocation()` on its board, or on the default board when the
+existing object has no Location. A Gear between two objects is placed on a board that shows both
+objects when such a board exists (`MakeGearBetween`, src/sync.cpp). Timers are keyed by the Object
+(src/timer_thread.hpp), so an object on several boards has one schedule.
 
 The structural holders are `Location::object`, `Board::locations`, `Board::wallpaper`
 (docs/parrots/Boards.md), `Timeline::tracks`, `ProgramLauncher::launch`, and `Register::small_buffer`
@@ -76,8 +73,8 @@ memory stays valid until the destructor completes, and the walk skips it.
 The critical sections consist of pointer writes only. The lock spins a few dozen times and then
 yields.
 
-`engine.mutex` keeps guarding `engine.boards` and the order of every board's `locations`. It no
-longer answers ownership questions.
+`engine.mutex` guards `engine.boards` and the order of every board's `locations`. It does not answer
+ownership questions.
 
 ## Object destruction
 

@@ -133,23 +133,11 @@ static void SetDuration(Timer& timer, Duration new_duration) {
   auto lock = std::lock_guard(timer.mtx);
   auto start = timer.start_time.load(std::memory_order_relaxed);
   if (start != Timer::kStopped) {
-    if (auto h = timer.HomeLocation()) {
-      RescheduleAt(*h, start + timer.duration_value, start + new_duration);
-    }
+    RescheduleAt(timer, start + timer.duration_value, start + new_duration);
   }
 
   timer.duration_value = new_duration;
   timer.WakeToys();
-}
-
-static void PropagateDurationOutwards(Timer& timer) {
-  if (auto h = timer.HomeLocation()) {
-    // auto duration_obj = timer.duration_arg.GetLocation(*h);
-    // if (duration_obj.ok && duration_obj.location) {
-    //   duration_obj.location->SetNumber(timer.duration_value * TickCount(timer.range) /
-    //                                    time::FloatDuration(RangeDuration(timer.range)));
-    // }
-  }
 }
 
 void Timer::StartTimer() {
@@ -158,18 +146,14 @@ void Timer::StartTimer() {
   auto now = time::SteadyClock::now();
   if (!start_time.compare_exchange_strong(stopped, now, std::memory_order_relaxed)) return;
   ZoneScopedN("Timer");
-  if (auto location = HomeLocation()) {
-    ScheduleAt(*location, now + duration_value);
-  }
+  ScheduleAt(*this, now + duration_value);
   WakeToys();
 }
 
 void Timer::CancelTimer() {
   auto start = start_time.exchange(kStopped, std::memory_order_relaxed);
   if (start == kStopped) return;
-  if (auto location = HomeLocation()) {
-    CancelScheduledAt(*location, start + duration_value);
-  }
+  CancelScheduledAt(*this, start + duration_value);
   WakeToys();
 }
 
@@ -179,7 +163,6 @@ void Timer::ShiftRange(int delta) {
     constexpr int kRangeCount = (int)Range::EndGuard;
     range = Range(((int)range + kRangeCount + delta) % kRangeCount);
   }
-  PropagateDurationOutwards(*this);
   WakeToys();
 }
 
@@ -188,9 +171,11 @@ Timer::Timer() {}
 Timer::Timer(const Timer& other)
     : Object(other), duration_value(other.duration_value), next(other.next), range(other.range) {}
 
+Timer::~Timer() { CancelScheduledAt(*this); }
+
 Ptr<Object> Timer::Clone() const { return MAKE_PTR(Timer, *this); }
 
-void Timer::OnTimerNotification(Location& here2, time::SteadyPoint) {
+void Timer::OnTimerNotification(time::SteadyPoint) {
   auto lock = std::lock_guard(mtx);
   if (start_time.exchange(kStopped, std::memory_order_relaxed) != kStopped) {
     running->NotifyTurnedOff();
@@ -278,9 +263,7 @@ bool Timer::DeserializeKey(ObjectDeserializer& d, StrView key) {
 void Timer::OnUnsuspend() {
   auto start = start_time.load(std::memory_order_relaxed);
   if (start != kStopped) {
-    if (auto location = HomeLocation()) {
-      ScheduleAt(*location, start + duration_value);
-    }
+    ScheduleAt(*this, start + duration_value);
   }
 }
 
@@ -793,7 +776,6 @@ struct DragDurationHandleAction : Action {
       }
 
       SetDuration(*timer, time::Defloat(RangeDuration(timer->range) * new_duration));
-      PropagateDurationOutwards(*timer);
     }
   }
 };

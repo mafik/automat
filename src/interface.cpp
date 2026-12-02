@@ -6,7 +6,7 @@
 #include <algorithm>
 
 #include "buffer.hpp"
-#include "library_small_buffer.hpp"
+#include "library_primitive_adapter.hpp"
 #include "library_switch.hpp"
 #include "menu.hpp"
 #include "object.hpp"
@@ -59,7 +59,7 @@ Ptr<Object> Interface::MakeController() const {
     return MAKE_PTR(library::LinkedSwitch, cast<OnOff>(*this));
   }
   if (auto buffer = dyn_cast<Buffer>(*this)) {
-    return MAKE_PTR(library::SmallBuffer, buffer);
+    return MAKE_PTR(library::PrimitiveAdapter, buffer);
   }
   return nullptr;
 }

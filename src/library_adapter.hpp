@@ -14,14 +14,14 @@
 
 namespace automat::library {
 
-struct PictureLens : Object {
-  DEF_INTERFACE(PictureLens, InterfaceArgument<Buffer>, buffer, "Buffer")
+struct PictureAdapter : Object {
+  DEF_INTERFACE(PictureAdapter, InterfaceArgument<Buffer>, buffer, "Buffer")
   static constexpr auto kStyle = Argument::Style::Cable;
   static constexpr bool kVisibleWhenDisconnected = true;
   static constexpr SkColor4f kTint = "#216778"_color4f;
   DEF_END(buffer);
 
-  DEF_INTERFACE(PictureLens, Container, contents, "Contents")
+  DEF_INTERFACE(PictureAdapter, Container, contents, "Contents")
   DEF_END(contents);
 
   INTERFACES(buffer_tbl, contents_tbl);
@@ -29,7 +29,7 @@ struct PictureLens : Object {
   mutable std::mutex mutex;
   PictureFormat format;
 
-  PictureLens(Buffer, PictureFormat);
+  PictureAdapter(Buffer, PictureFormat);
   string_view Name() const override;
   Ptr<Object> OnClone() const override;
 

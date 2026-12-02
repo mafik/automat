@@ -7,7 +7,7 @@
 
 #include "base.hpp"
 #include "buffer.hpp"
-#include "library_small_buffer.hpp"
+#include "library_primitive_adapter.hpp"
 #include "machine_code.hpp"
 #include "textures.hpp"
 
@@ -83,7 +83,7 @@ struct Instruction : Object {
 
   mutable HeapToC base_toc{5};
 
-  Owned<SmallBuffer> small_buffer{*this};
+  Owned<PrimitiveAdapter> primitive_adapter{*this};
 
   Instruction();
   Instruction(const Instruction&);
@@ -127,7 +127,7 @@ struct Instruction : Object {
     constexpr static float kYCenter = (kYMax + kYMin) / 2;
     constexpr static float kLineHeight = 11_mm;
 
-    std::unique_ptr<SmallBufferToy> imm_toy;
+    std::unique_ptr<PrimitiveAdapterToy> imm_toy;
     std::unique_ptr<ui::Widget> condition_code_widget;
     float scale = 1;
     llvm::SmallVector<Vec2, 10> token_position;

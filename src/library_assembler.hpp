@@ -12,7 +12,7 @@
 #include "buffer.hpp"
 #include "command.hpp"
 #include "library_instruction.hpp"
-#include "library_small_buffer.hpp"
+#include "library_primitive_adapter.hpp"
 #include "machine_code.hpp"
 #include "object.hpp"
 #include "shared_or_weak.hpp"
@@ -45,7 +45,7 @@ struct RegisterWidget : public ObjectToy {
   constexpr static float kHexMargin = 0.5_mm;
   constexpr static float kBendR = kCellWidth / 4;
 
-  SmallBufferToy small_buffer_toy;
+  PrimitiveAdapterToy primitive_adapter_toy;
   std::unique_ptr<RegisterIndexKnobWidget> register_index_knob;
 
   animation::Kinetic<float> wrap_position_offset;
@@ -113,7 +113,7 @@ struct Register : Object {
   std::atomic<uint32_t>* OnMonitor() { return &obj->monitor; }
   DEF_END(buffer);
 
-  Owned<SmallBuffer> small_buffer{*this};
+  Owned<PrimitiveAdapter> primitive_adapter{*this};
 
   Register(WeakPtr<Assembler> assembler_weak, int register_index);
 

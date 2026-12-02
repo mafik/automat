@@ -3,7 +3,7 @@
 
 // Warning: coded with a stochastic parrot
 
-#include "library_lens.hpp"
+#include "library_adapter.hpp"
 
 #include <rapidjson/stringbuffer.h>
 
@@ -16,7 +16,7 @@
 
 using namespace automat;
 using library::BufferSlice;
-using library::PictureLens;
+using library::PictureAdapter;
 
 namespace {
 
@@ -37,32 +37,32 @@ struct PlainBuffer : Object {
   Ptr<Object> OnClone() const override { return MAKE_PTR(PlainBuffer, bytes); }
 };
 
-TEST(LensTest, CloneWithHiddenSlice) {
+TEST(AdapterTest, CloneWithHiddenSlice) {
   char bytes[] = "0123456789";
   auto source = MAKE_PTR(PlainBuffer, Span<char>(bytes, 10));
   auto slice = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{2, 6});
-  auto lens = MAKE_PTR(PictureLens, slice->buffer.Bind(), PictureFormat{});
-  lens->contents->Insert(slice);
+  auto adapter = MAKE_PTR(PictureAdapter, slice->buffer.Bind(), PictureFormat{});
+  adapter->contents->Insert(slice);
   {
-    BufferGuard guard(lens->buffer->FindInterface());
+    BufferGuard guard(adapter->buffer->FindInterface());
     EXPECT_EQ(Str(guard.bytes.data(), guard.bytes.size()), "2345");
   }
 
-  Ptr<Object> copy = lens->Clone();
-  auto& lens_copy = dynamic_cast<PictureLens&>(*copy);
+  Ptr<Object> copy = adapter->Clone();
+  auto& adapter_copy = dynamic_cast<PictureAdapter&>(*copy);
   Object* slice_copy = nullptr;
-  lens_copy.contents->Each([&](Object& item) {
+  adapter_copy.contents->Each([&](Object& item) {
     slice_copy = &item;
     return LoopControl::Continue;
   });
   ASSERT_NE(slice_copy, nullptr);
   EXPECT_NE(slice_copy, slice.Get());
-  EXPECT_EQ(lens_copy.buffer->FindInterface().object_ptr, slice_copy);
-  BufferGuard guard(lens_copy.buffer->FindInterface());
+  EXPECT_EQ(adapter_copy.buffer->FindInterface().object_ptr, slice_copy);
+  BufferGuard guard(adapter_copy.buffer->FindInterface());
   EXPECT_EQ(Str(guard.bytes.data(), guard.bytes.size()), "2345");
 }
 
-TEST(LensTest, SerializeFormat) {
+TEST(AdapterTest, SerializeFormat) {
   PictureFormat format = {.pixel = PictureFormat::Pixel::YUV420,
                           .row_stride = 1920,
                           .width = 1920,
@@ -70,14 +70,14 @@ TEST(LensTest, SerializeFormat) {
                           .chroma_row_stride = 960,
                           .u_plane_offset = 1920 * 1080,
                           .v_plane_offset = 1920 * 1080 + 960 * 540};
-  auto lens = MAKE_PTR(PictureLens, Buffer{}, format);
+  auto adapter = MAKE_PTR(PictureAdapter, Buffer{}, format);
   rapidjson::StringBuffer json;
   ObjectSerializer writer(json);
   writer.StartObject();
-  lens->SerializeState(writer);
+  adapter->SerializeState(writer);
   writer.EndObject();
 
-  auto loaded = MAKE_PTR(PictureLens, Buffer{}, PictureFormat{});
+  auto loaded = MAKE_PTR(PictureAdapter, Buffer{}, PictureFormat{});
   rapidjson::StringStream stream(json.GetString());
   ObjectDeserializer d(stream);
   Status status;

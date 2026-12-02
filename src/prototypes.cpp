@@ -3,6 +3,7 @@
 #include "prototypes.hpp"
 
 #include "crop_tool.hpp"
+#include "library_adapter.hpp"
 #include "library_assembler.hpp"
 #include "library_beta_shelf.hpp"
 #include "library_buffer_slice.hpp"
@@ -14,17 +15,16 @@
 #include "library_hotkey.hpp"
 #include "library_instruction_library.hpp"
 #include "library_key_presser.hpp"
-#include "library_lens.hpp"
 #include "library_macro_recorder.hpp"
 #include "library_mouse.hpp"
 #include "library_number.hpp"
+#include "library_primitive_adapter.hpp"
 #include "library_process.hpp"
 #include "library_program_launcher.hpp"
 #include "library_sources.hpp"
 #include "library_switch.hpp"
 // TODO: re-enable TensorFlow once the embedded library stops costing ~400 MB
 // #include "library_tensorflow.hpp"
-#include "library_small_buffer.hpp"
 #include "library_tesseract_ocr.hpp"
 #include "library_timeline.hpp"
 #include "library_timer.hpp"
@@ -76,9 +76,9 @@ PrototypeLibrary::PrototypeLibrary() {
 
   index.Register<Switch>();
   index.Register<LinkedSwitch, HideInToolbar>(OnOff{});
-  index.Register<SmallBuffer, HideInToolbar>(Buffer{});
+  index.Register<PrimitiveAdapter, HideInToolbar>(Buffer{});
   index.Register<BufferSlice, HideInToolbar>();
-  index.Register<PictureLens, HideInToolbar>(Buffer{}, PictureFormat{});
+  index.Register<PictureAdapter, HideInToolbar>(Buffer{}, PictureFormat{});
   index.Register<ProgramLauncher, HideInToolbar>();
   index.Register<Process, HideInToolbar>();
   index.Register<MacroRecorder>();

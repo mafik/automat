@@ -370,29 +370,29 @@ struct RegisterIndexKnobWidget : public ui::EnumKnobWidget {
 
 RegisterWidget::RegisterWidget(Widget* parent, Register& reg)
     : ObjectToy(parent, reg),
-      small_buffer_toy(this, *reg.small_buffer),
+      primitive_adapter_toy(this, *reg.primitive_adapter),
       register_index_knob(std::make_unique<RegisterIndexKnobWidget>(this, reg)) {
-  small_buffer_toy.local_to_parent.setIdentity();
-  small_buffer_toy.local_to_parent.preTranslate(
-      -small_buffer_toy.CoarseBounds().rect.Width() - SmallBufferToy::VerticalMargin() -
+  primitive_adapter_toy.local_to_parent.setIdentity();
+  primitive_adapter_toy.local_to_parent.preTranslate(
+      -primitive_adapter_toy.CoarseBounds().rect.Width() - PrimitiveAdapterToy::VerticalMargin() -
           register_index_knob->kGaugeRadius,
-      SmallBufferToy::VerticalMargin() - SmallBufferToy::Height() / 2);
+      PrimitiveAdapterToy::VerticalMargin() - PrimitiveAdapterToy::Height() / 2);
 }
 RegisterWidget::~RegisterWidget() = default;
 
-void RegisterWidget::OnPoll(time::Timer& timer) { small_buffer_toy.Poll(timer); }
+void RegisterWidget::OnPoll(time::Timer& timer) { primitive_adapter_toy.Poll(timer); }
 
 RRect RegisterWidget::MarbleShape() const {
-  Rect rect(-small_buffer_toy.CoarseBounds().rect.Width() - SmallBufferToy::VerticalMargin() * 2 -
-                register_index_knob->kGaugeRadius,
-            -register_index_knob->kGaugeRadius - SmallBufferToy::VerticalMargin(),
-            register_index_knob->kGaugeRadius + SmallBufferToy::VerticalMargin(),
-            register_index_knob->kGaugeRadius + SmallBufferToy::VerticalMargin());
+  Rect rect(-primitive_adapter_toy.CoarseBounds().rect.Width() -
+                PrimitiveAdapterToy::VerticalMargin() * 2 - register_index_knob->kGaugeRadius,
+            -register_index_knob->kGaugeRadius - PrimitiveAdapterToy::VerticalMargin(),
+            register_index_knob->kGaugeRadius + PrimitiveAdapterToy::VerticalMargin(),
+            register_index_knob->kGaugeRadius + PrimitiveAdapterToy::VerticalMargin());
   return RRect::MakeSimple(rect, rect.Height() / 2);
 }
 
 RRect RegisterWidget::SpearShaft() const {
-  float margin = SmallBufferToy::VerticalMargin();
+  float margin = PrimitiveAdapterToy::VerticalMargin();
   float width = margin * 0.5f;
   float bottom = register_index_knob->kGaugeRadius + margin - width / 4;
   float left = -width / 2;
@@ -426,7 +426,7 @@ SkPath RegisterWidget::SpearTip() const {
 
 Rect RegisterWidget::Checkerboard() const {
   return Rect::MakeAtZero<::RightX, ::BottomY>(8 * kCellWidth, 8 * kCellHeight)
-      .MoveBy({0, register_index_knob->kGaugeRadius + SmallBufferToy::VerticalMargin() * 2});
+      .MoveBy({0, register_index_knob->kGaugeRadius + PrimitiveAdapterToy::VerticalMargin() * 2});
 }
 
 static constexpr float kBitPositionFontSize = RegisterWidget::kCellHeight * 0.42;
@@ -547,7 +547,7 @@ ui::Tock RegisterWidget::Tick(time::Timer& timer) {
 void RegisterWidget::Draw(SkCanvas& canvas) const {
   auto marble_shape = MarbleShape();
 
-  float margin = SmallBufferToy::VerticalMargin();
+  float margin = PrimitiveAdapterToy::VerticalMargin();
   float height = margin * 2 + register_index_knob->kGaugeRadius * 2;
 
   Rect base_rect = Checkerboard();
@@ -791,7 +791,7 @@ void RegisterWidget::Draw(SkCanvas& canvas) const {
 Register::Register(WeakPtr<Assembler> assembler_weak, int register_index)
     : register_index(register_index) {
   assembler_arg->Connect(Interface{assembler_weak.GetUnsafe(), nullptr});
-  small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
+  primitive_adapter = MAKE_PTR(PrimitiveAdapter, buffer.Bind());
 }
 
 Ptr<Object> Register::OnClone() const {

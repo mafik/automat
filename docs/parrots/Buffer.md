@@ -4,13 +4,12 @@
 
 Many objects hold bytes that other objects want to see: a Register holds the value of a machine
 register, an Instruction holds its immediate operand, a File holds the contents of a file, and a
-MemMeld holds a local view of the memory of another process. The observers (the Small Buffer,
-the lenses of `docs/parrots/Memory Lenses.md`) must
-read these bytes, sometimes write them, and learn when they change, without knowing which object
-provides them. The providers differ in what must happen around an access: the register lives in a
-machine code controller whose thread may be executing, the immediate lives inside an LLVM
-instruction that must be encoded again after a change, and a change of the contents of a File must
-reach the user's disk file and the picture of the File.
+MemMeld holds a local view of the memory of another process. The observers (the Primitive Adapter,
+the adapters of `docs/parrots/Buffer Adapters.md`) must read these bytes, sometimes write them, and
+learn when they change, without knowing which object provides them. The providers differ in what
+must happen around an access: the register lives in a machine code controller whose thread may be
+executing, the immediate lives inside an LLVM instruction that must be encoded again after a change,
+and a change of the contents of a File must reach the user's disk file and the picture of the File.
 
 ## Solution
 
@@ -181,7 +180,7 @@ returns the bytes of `Assembler::state.regs`. `OnUnlock` calls `ChangeState` wit
 copies `Assembler::state.regs` into the state after a write and sets `paused` to false. Both report
 a failure as an Error of the Assembler. After a write, `OnUnlock` calls `WakeToys` of each Register
 in `Assembler::regs`, so the toys that observe the monitors of the registers (`RegisterWidget` and
-the toys of their Small Buffers) wake. The Assembler's buffer has no monitor, because its bytes
+the toys of their Primitive Adapters) wake. The Assembler's buffer has no monitor, because its bytes
 change whenever machine code runs.
 
 `library::Register` passes its lock on: `Register::buffer_Impl::OnLock` locks the buffer of the
@@ -211,11 +210,12 @@ it.
 
 The buffer is the whole `int64_t`, because the printer and the saved state read all of it, and a
 write of only the low N bytes would leave the high bytes of an earlier value. Whether the value
-extends into the high bytes with its sign or with zeros is known only to the Small Buffer that edits
-it, which holds the display type and the size of the value, so the Small Buffer clamps and extends
-the value, and the Instruction does not change the bytes. The generated data of src/llvm_asm.py
-states the size of an immediate and not whether the CPU extends it with its sign, and LLVM's own
-assembler stores either form (`$-1` and `$0xff` of an 8-bit immediate encode the same byte).
+extends into the high bytes with its sign or with zeros is known only to the Primitive Adapter that
+edits it, which holds the display type and the size of the value, so the Primitive Adapter clamps
+and extends the value, and the Instruction does not change the bytes. The generated data of
+src/llvm_asm.py states the size of an immediate and not whether the CPU extends it with its sign,
+and LLVM's own assembler stores either form (`$-1` and `$0xff` of an 8-bit immediate encode the same
+byte).
 
 `OnLock` takes no lock and returns the Instruction's own buffer. After a write, `OnUnlock` wakes the
 toys and calls `UpdateMachineCode` of the Assembler.
@@ -256,10 +256,10 @@ src/library_mem_meld.cpp). Its `lock` returns the `Buffer` of the `MemMeld` at t
 as the buffer that holds the lock, and chooses `bytes` by the resident runs of the composed
 selection:
 
-- When the first resident run starts at the start of the selection and no other resident run lies
-  in the selection, `bytes` are that run, so an observer that does not use `AddressSpace`, such as
-  the Small Buffer or a lens (`docs/parrots/Memory Lenses.md`), sees the selected bytes from offset
-  0 up to the first page that is not resident.
+- When the first resident run starts at the start of the selection and no other resident run lies in
+  the selection, `bytes` are that run, so an observer that does not use `AddressSpace`, such as the
+  Primitive Adapter or a Picture Adapter (`docs/parrots/Buffer Adapters.md`), sees the selected
+  bytes from offset 0 up to the first page that is not resident.
 - When the resident pages of the selection lie in another arrangement, `bytes` are the whole local
   view of the `MemMeld`, so that the `data` pointer of every run lies inside `bytes`.
 - When no page of the selection is resident, `bytes` are empty.
@@ -318,17 +318,17 @@ The bytes of a MemMeld are the local mirror. Every reader of them must handle th
   resident, so a page beyond the end of such a file is not detected.
 - The target can unmap or truncate memory between a test of residency and the read, so a read can
   still fault. A reader must catch the fault with `ERROR_RECOVERY_TRY`
-  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. A lens reads its bytes inside
-  `ERROR_RECOVERY_TRY` and keeps its last picture after a fault.
+  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. A Picture Adapter reads its
+  bytes inside `ERROR_RECOVERY_TRY` and keeps its last picture after a fault.
 
-## The Small Buffer
+## The Primitive Adapter
 
 The display type of a value (`Text`, `Unsigned`, `Signed`, `Hexadecimal`) lives in an observer
-object, `library::SmallBuffer` (src/library_small_buffer.hpp), and not in the interface. A Buffer
-gives bytes only; how they are shown is a property of the observer, so two observers of the same
-bytes can show them differently, and the interface carries no state of any observer.
+object, `library::PrimitiveAdapter` (src/library_primitive_adapter.hpp), and not in the interface. A
+Buffer gives bytes only; how they are shown is a property of the observer, so two observers of the
+same bytes can show them differently, and the interface carries no state of any observer.
 
-- The Small Buffer has an `InterfaceArgument<Buffer>` `buffer`, the `type`, the `size`, a
+- The Primitive Adapter has an `InterfaceArgument<Buffer>` `buffer`, the `type`, the `size`, a
   `Text` interface `text` and the Command `cycle_type`. It shows at most `kMaxBytes` (8) bytes of
   the guard, and the low `size` of them, or all of them when they are fewer, form the value,
   one little-endian integer. `text_Impl::OnGet` formats the value by the type: `Signed` extended
@@ -340,79 +340,84 @@ bytes can show them differently, and the interface carries no state of any obser
   it shows through a `BufferGuard`, extended with the sign for `Signed` and with zeros otherwise,
   when the locked buffer is `writable` and has bytes. `cycle_type` changes only the type and keeps
   the bytes, so the same bits are then shown in the next type.
-- `size` is `kMaxBytes` for a free Small Buffer and for the Small Buffer of a Register, so
+- `size` is `kMaxBytes` for a free Primitive Adapter and for the Primitive Adapter of a Register, so
   their value is all bytes that they show and no byte outside it is written.
   `Instruction::UpdateToC` sets it to `mc::ImmediateSize` of the opcode, so the 8 bytes of the
   immediate hold a value of the size of the immediate, and `getImm()` equals the value in the type
-  in which it was typed. `size` is not saved: an Instruction sets it from its opcode when the
-  opcode is loaded. `SmallBuffer::OnClone` and the copy constructor of the Instruction copy it with
+  in which it was typed. `size` is not saved: an Instruction sets it from its opcode when the opcode
+  is loaded. `PrimitiveAdapter::OnClone` and the copy constructor of the Instruction copy it with
   the type.
-- `Register` and `Instruction` each own their Small Buffer through `Owned<SmallBuffer> small_buffer`
-  (`docs/parrots/Object Ownership.md`), connected to their own buffer. A Register makes it in its
-  constructor. An Instruction has a Small Buffer and the Buffer entry in its table of contents only
-  when its opcode has an immediate (`mc::ImmediateSize` above 0). `Instruction::UpdateToC` makes or
-  drops both whenever the opcode changes, so an Instruction without an immediate shows no field for
-  it. The saved `"opcode"` precedes `"immediate_mode"` and `"operands"`, so the Small Buffer exists
-  before its type is read, and the operands are parsed with that type. An Instruction without a
-  Small Buffer saves and loads its condition codes, which are immediate operands too, as `Unsigned`,
-  and does not lock its buffer for saving, because `buffer.Bind()` reads the slot of the Buffer in
-  the table of contents. The Small Buffer saves its own type under `"value_type"`, because `"type"`
-  is the key of the object type.
-- `Interface::MakeController` (src/interface.cpp) makes a free Small Buffer connected to a Buffer,
-  so a Buffer option dragged out of a menu becomes a Small Buffer. The four names of the types are
-  one array, `SmallBuffer::kTypeNames`, which the Small Buffer and the Instruction use for saving.
-- `library::SmallBufferToy` (src/library_small_buffer.hpp) is the one toy of a Small Buffer. It is
-  an `ObjectToy`: `SmallBuffer::MakeToy` makes it for a free Small Buffer, and `RegisterWidget` and
-  `Instruction::Widget` hold one for the Small Buffer that their object owns and only forward `Poll`
-  to it. `Instruction::Widget` makes its toy in its constructor when the Instruction has a Small
-  Buffer; no path changes whether the opcode of an Instruction with a widget has an immediate. The
-  toy holds the `size` that it observed as its number of bytes, the white background, the type
-  button and the start of the cable. Its child `SmallBufferToy::TextField`, a `TextFieldBase`, reads
-  and writes through the Small Buffer's `text`, draws the text and maps the caret, with the font of
-  the type that its toy shows. The type button lies in front of the text field, so that a press on
-  it cycles the type instead of placing a caret.
-- The fonts and the sizes are parameters of the class `SmallBufferToy`, the same for every toy.
+- `Register` and `Instruction` each own their Primitive Adapter through
+  `Owned<PrimitiveAdapter> primitive_adapter` (`docs/parrots/Object Ownership.md`), connected to
+  their own buffer. A Register makes it in its constructor. An Instruction has a Primitive Adapter
+  and the Buffer entry in its table of contents only when its opcode has an immediate
+  (`mc::ImmediateSize` above 0). `Instruction::UpdateToC` makes or drops both whenever the opcode
+  changes, so an Instruction without an immediate shows no field for it. The saved `"opcode"`
+  precedes `"immediate_mode"` and `"operands"`, so the Primitive Adapter exists before its type is
+  read, and the operands are parsed with that type. An Instruction without a Primitive Adapter saves
+  and loads its condition codes, which are immediate operands too, as `Unsigned`, and does not lock
+  its buffer for saving, because `buffer.Bind()` reads the slot of the Buffer in the table of
+  contents. The Primitive Adapter saves its own type under `"value_type"`, because `"type"` is the
+  key of the object type.
+- `Interface::MakeController` (src/interface.cpp) makes a free Primitive Adapter connected to a
+  Buffer, so a Buffer option dragged out of a menu becomes a Primitive Adapter. The four names of
+  the types are one array, `PrimitiveAdapter::kTypeNames`, which the Primitive Adapter and the
+  Instruction use for saving.
+- `library::PrimitiveAdapterToy` (src/library_primitive_adapter.hpp) is the one toy of a Primitive
+  Adapter. It is an `ObjectToy`: `PrimitiveAdapter::MakeToy` makes it for a free Primitive Adapter,
+  and `RegisterWidget` and `Instruction::Widget` hold one for the Primitive Adapter that their
+  object owns and only forward `Poll` to it. `Instruction::Widget` makes its toy in its constructor
+  when the Instruction has a Primitive Adapter; no path changes whether the opcode of an Instruction
+  with a widget has an immediate. The toy holds the `size` that it observed as its number of bytes,
+  the white background, the type button and the start of the cable. Its child
+  `PrimitiveAdapterToy::TextField`, a `TextFieldBase`, reads and writes through the Primitive
+  Adapter's `text`, draws the text and maps the caret, with the font of the type that its toy shows.
+  The type button lies in front of the text field, so that a press on it cycles the type instead of
+  placing a caret.
+- The fonts and the sizes are parameters of the class `PrimitiveAdapterToy`, the same for every toy.
   `GetFont` gives one font per display type. `VerticalMargin` and `Height` follow from the fonts
   alone. `Width` follows from the fonts and the number of bytes, and gives the width that the
   widest value of every display type needs; the widths for 0 to `kMaxBytes` bytes are computed
   once. `CoarseBounds` computes the bounds of a toy from its number of bytes. `RegisterWidget` and
   `Instruction::Widget` lay out their own parts with `CoarseBounds` of their toy and with
   `VerticalMargin`.
-- The toy wakes itself. `Toy::Poll` compares the monitor of the Small Buffer, which a change of the
-  type and a new target of the argument bump. `OnPoll` compares the monitor of the shown Buffer, a
-  pointer that `Tick` takes from the target of the argument whenever that target changes, so that
+- The toy wakes itself. `Toy::Poll` compares the monitor of the Primitive Adapter, which a change of
+  the type and a new target of the argument bump. `OnPoll` compares the monitor of the shown Buffer,
+  a pointer that `Tick` takes from the target of the argument whenever that target changes, so that
   polling needs no lock, no pointer traversal and no cast. `Tick` wakes the text field, marks it for
-  redrawing when the type changed, and reads `size` again from the Small Buffer, which it holds
+  redrawing when the type changed, and reads `size` again from the Primitive Adapter, which it holds
   already, without a `BufferGuard`; when that number changed, the shape of the toy and of the text
   field is computed again. The constructor reads `size` first. A Buffer without a monitor gives a
   null pointer; while such a Buffer is shown, `Tick` asks for the next frame.
 
 ## Known limits
 
-- The Small Buffer sets `written` before it parses the text, so a text that changes nothing still
-  wakes the toys of the registers, encodes an Instruction again, or writes a File to its disk file
-  and decodes it again.
+- The Primitive Adapter sets `written` before it parses the text, so a text that changes nothing
+  still wakes the toys of the registers, encodes an Instruction again, or writes a File to its disk
+  file and decodes it again.
 - `Assembler::buffer_Impl::OnUnlock` wakes only the Registers in `Assembler::regs`, as
   `RefreshState` does.
 - The printer shows `getImm()`, which keeps the form in which the value was typed: 255 typed as
   `Unsigned` into the 8-bit immediate of `add rax, imm8` shows `255`, while the CPU adds -1.
   `cycle_type` keeps the bits, so -1 typed as `Signed` and cycled to `Unsigned` shows `255` in the
   field and `-1` in the printed text.
-- A free Small Buffer connected to the Buffer of an Instruction has `size` 8, so it shows and
+- A free Primitive Adapter connected to the Buffer of an Instruction has `size` 8, so it shows and
   writes all 8 bytes of the immediate, and a value larger than the immediate reaches `getImm()`,
   of which the encoder writes only the low N bytes.
-- The Small Buffer shows only the lowest 8 bytes of a buffer. The type of the Small Buffer of a
-  Register is not saved.
+- The Primitive Adapter shows only the lowest 8 bytes of a buffer. The type of the Primitive Adapter
+  of a Register is not saved.
 - No provider uses the notification Command.
 - The `lock` of a File stops no writer: `File::Append`, which a Data Offer transfer calls on a worker
   thread (src/library_data_offer.cpp), can move `contents` to new memory during a guard, and the
   guard then reads and writes freed memory. `File::buffer_Impl::OnLock` has a TODO for it: taking
   `File::mutex` there would exclude `Append`, and would also block every other user of the mutex
   while a guard exists.
-- The Assembler's buffer has no monitor, so a Small Buffer connected to it ticks in every frame.
-- An observer that reads the bytes of a MemMeld without its `AddressSpace`, such as a lens or a
-  Small Buffer over a MemMeld or over a Cropped MemMeld whose bytes are the whole local view, reads
-  pages that are not resident, with the effects described in "Memory of another process".
+- The Assembler's buffer has no monitor, so a Primitive Adapter connected to it ticks in every
+  frame.
+- An observer that reads the bytes of a MemMeld without its `AddressSpace`, such as a Picture
+  Adapter or a Primitive Adapter over a MemMeld or over a Cropped MemMeld whose bytes are the whole
+  local view, reads pages that are not resident, with the effects described in "Memory of another
+  process".
 - `find_lower_bound` of a MemMeld asks `mincore` about every page between the address and the next
   resident page, so a query above a large mapping without resident pages calls `mincore` once per
   1024 pages of that mapping.

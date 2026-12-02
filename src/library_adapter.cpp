@@ -3,7 +3,7 @@
 
 // Warning: coded with a stochastic parrot
 
-#include "library_lens.hpp"
+#include "library_adapter.hpp"
 
 #include <include/core/SkCanvas.h>
 #include <include/core/SkData.h>
@@ -40,7 +40,7 @@ constexpr float kLongerSide = 4_cm;
 constexpr float kLongestAspect = 8;
 constexpr int kSmallestPreviewSide = 16;
 constexpr int kLargestPreviewSide = 512;
-constexpr int kMaxLensWidth = 1024;
+constexpr int kMaxAdapterWidth = 1024;
 
 constexpr time::Duration kFrame = time::Duration(1s) / 60;
 constexpr time::Duration kSizeSettledAfter = 200ms;
@@ -91,7 +91,7 @@ static void RenderPicture(const PictureFormat& format, Span<const char> bytes, S
   assert(format.width > 0 && format.width <= UINT32_MAX / 4 && format.height > 0 &&
          format.row_stride > 0);
   const int width = pixels.width(), height = pixels.height();
-  assert(width > 0 && height > 0 && width <= kMaxLensWidth);
+  assert(width > 0 && height > 0 && width <= kMaxAdapterWidth);
 
   int pixel_size = 1;
   switch (format.pixel) {
@@ -149,11 +149,11 @@ static void RenderPicture(const PictureFormat& format, Span<const char> bytes, S
     return n;
   };
 
-  Tap column_taps[kMaxLensWidth][kMaxTaps];
-  uint8_t column_tap_counts[kMaxLensWidth];
-  uint32_t column_weights[kMaxLensWidth];
+  Tap column_taps[kMaxAdapterWidth][kMaxTaps];
+  uint8_t column_tap_counts[kMaxAdapterWidth];
+  uint32_t column_weights[kMaxAdapterWidth];
   int tap_slots = 0;
-  uint32_t chroma_columns[kMaxLensWidth];
+  uint32_t chroma_columns[kMaxAdapterWidth];
   for (int x = 0; x < width; ++x) {
     column_tap_counts[x] = AxisTaps(x, width, format.width, columns_inside_stride, column_taps[x]);
     column_weights[x] = 0;
@@ -168,9 +168,9 @@ static void RenderPicture(const PictureFormat& format, Span<const char> bytes, S
     chroma_columns[x] = chroma_column < chroma_columns_inside_stride ? chroma_column : kNoColumn;
   }
 
-  uint32_t sums[kMaxLensWidth][3];
-  uint32_t weights[kMaxLensWidth];
-  uint8_t chroma_found[kMaxLensWidth];
+  uint32_t sums[kMaxAdapterWidth][3];
+  uint32_t weights[kMaxAdapterWidth];
+  uint8_t chroma_found[kMaxAdapterWidth];
   Tap row_taps[kMaxTaps], previous_row_taps[kMaxTaps];
   int previous_row_count = -1;
   uint32_t previous_chroma_row = kNoColumn;
@@ -297,12 +297,12 @@ static void RenderPicture(const PictureFormat& format, Span<const char> bytes, S
   }
 }
 
-struct LensFetch {
+struct AdapterFetch {
   time::SteadyPoint next_fetch = time::SteadyPoint::min();
   time::Duration wait = kFrame;
   float write_alpha = 0;
   uint32_t observed_buffer_monitor = 0;
-  uint32_t fetched_lens_monitor = 0;
+  uint32_t fetched_adapter_monitor = 0;
   bool buffer_changed = true;
   bool outside_window = false;
   bool parameters_changed = false;
@@ -311,26 +311,27 @@ struct LensFetch {
   time::SteadyPoint size_changed = time::SteadyPoint::min();
 };
 
-struct LensPixels {
+struct AdapterPixels {
   sk_sp<SkData> buffers[4];
   sk_sp<SkImage> image;
 };
 
-static void WakeOnBufferChange(Toy& toy, Interface target, LensFetch& fetch, time::Timer& timer) {
+static void WakeOnBufferChange(Toy& toy, Interface target, AdapterFetch& fetch,
+                               time::Timer& timer) {
   auto buffer = dyn_cast_if_present<Buffer>(target);
   if (!buffer || !buffer.PollChanged(fetch.observed_buffer_monitor)) return;
   fetch.buffer_changed = true;
   if (!fetch.outside_window) toy.WakeAnimationAt(std::max(timer.now, fetch.next_fetch));
 }
 
-static bool TryStartFetch(Toy& toy, LensFetch& fetch, bool resized, time::Timer& timer,
+static bool TryStartFetch(Toy& toy, AdapterFetch& fetch, bool resized, time::Timer& timer,
                           ui::Widget::Tock& tock) {
   if (!SkIRect::Intersects(toy.CoverBoundsInWindowPx(),
                            toy.FindRootWidget().CoverBoundsInWindowPx())) {
     fetch.outside_window = true;
     return false;
   }
-  fetch.parameters_changed = resized || toy.observed_monitor != fetch.fetched_lens_monitor;
+  fetch.parameters_changed = resized || toy.observed_monitor != fetch.fetched_adapter_monitor;
   if (!fetch.parameters_changed && !fetch.outside_window) {
     if (!fetch.buffer_changed) return false;
     if (timer.now < fetch.next_fetch) {
@@ -338,11 +339,11 @@ static bool TryStartFetch(Toy& toy, LensFetch& fetch, bool resized, time::Timer&
       return false;
     }
   }
-  fetch.fetched_lens_monitor = toy.observed_monitor;
+  fetch.fetched_adapter_monitor = toy.observed_monitor;
   return true;
 }
 
-static void EndFetch(LensFetch& fetch, time::SteadyPoint start, bool changed, time::Timer& timer,
+static void EndFetch(AdapterFetch& fetch, time::SteadyPoint start, bool changed, time::Timer& timer,
                      ui::Widget::Tock& tock) {
   time::SteadyPoint end = time::SteadyNow();
   fetch.buffer_changed = false;
@@ -357,7 +358,7 @@ static void EndFetch(LensFetch& fetch, time::SteadyPoint start, bool changed, ti
   }
 }
 
-static void RenderPixels(Toy& toy, LensFetch& fetch, LensPixels& pixels, Buffer buffer,
+static void RenderPixels(Toy& toy, AdapterFetch& fetch, AdapterPixels& pixels, Buffer buffer,
                          SkISize size, time::Timer& timer, ui::Widget::Tock& tock,
                          FnRef<void(Span<const char>, SkPixmap&)> fill) {
   bool resized = !pixels.image || pixels.image->dimensions() != size;
@@ -400,7 +401,7 @@ static void RenderPixels(Toy& toy, LensFetch& fetch, LensPixels& pixels, Buffer 
   EndFetch(fetch, start, changed, timer, tock);
 }
 
-static SkISize ScreenPreviewSize(const ui::Widget& toy, Rect rect, LensFetch& fetch,
+static SkISize ScreenPreviewSize(const ui::Widget& toy, Rect rect, AdapterFetch& fetch,
                                  time::Timer& timer, ui::Widget::Tock& tock) {
   Rect pixels = toy.local_to_window.mapRect(rect);
   SkISize size_on_screen = {int(pixels.Width()), int(pixels.Height())};
@@ -413,8 +414,8 @@ static SkISize ScreenPreviewSize(const ui::Widget& toy, Rect rect, LensFetch& fe
   return PreviewSize(rect, pixels, timer.now >= settled);
 }
 
-static void DrawLensImage(SkCanvas& canvas, Rect rect, const SkImage* image,
-                          SkFilterMode filter_when_smaller) {
+static void DrawAdapterImage(SkCanvas& canvas, Rect rect, const SkImage* image,
+                             SkFilterMode filter_when_smaller) {
   if (image == nullptr) {
     SkPaint paper;
     paper.setColor(kPaperColor);
@@ -431,7 +432,7 @@ static void DrawLensImage(SkCanvas& canvas, Rect rect, const SkImage* image,
   canvas.restore();
 }
 
-static void DrawBorder(SkCanvas& canvas, Rect rect, const LensFetch& fetch) {
+static void DrawBorder(SkCanvas& canvas, Rect rect, const AdapterFetch& fetch) {
   float pixel = 1 / canvas.getLocalToDeviceAs3x3().getMaxScale();
   SkPaint paint;
   paint.setStyle(SkPaint::kStroke_Style);
@@ -463,18 +464,18 @@ static int DeserializeName(ObjectDeserializer& d, Span<const StrView> names, Sta
   return -1;
 }
 
-PictureLens::PictureLens(Buffer target, PictureFormat format) : format(format) {
+PictureAdapter::PictureAdapter(Buffer target, PictureFormat format) : format(format) {
   buffer->Connect(target);
 }
 
-string_view PictureLens::Name() const { return "Picture Lens"; }
+string_view PictureAdapter::Name() const { return "Picture Adapter"; }
 
-Ptr<Object> PictureLens::OnClone() const {
+Ptr<Object> PictureAdapter::OnClone() const {
   auto lock = std::lock_guard(mutex);
-  return MAKE_PTR(PictureLens, buffer->FindInterface(), format);
+  return MAKE_PTR(PictureAdapter, buffer->FindInterface(), format);
 }
 
-void PictureLens::SerializeState(ObjectSerializer& writer) const {
+void PictureAdapter::SerializeState(ObjectSerializer& writer) const {
   auto lock = std::lock_guard(mutex);
   SerializeName(writer, "pixel", kPixelNames, (int)format.pixel);
   writer.Key("row_stride");
@@ -491,7 +492,7 @@ void PictureLens::SerializeState(ObjectSerializer& writer) const {
   writer.Int64(format.v_plane_offset);
 }
 
-bool PictureLens::DeserializeKey(ObjectDeserializer& d, StrView key) {
+bool PictureAdapter::DeserializeKey(ObjectDeserializer& d, StrView key) {
   auto lock = std::lock_guard(mutex);
   Status status;
   uint64_t number = 0;
@@ -521,12 +522,12 @@ bool PictureLens::DeserializeKey(ObjectDeserializer& d, StrView key) {
   return true;
 }
 
-struct PictureLensToy : ObjectToy {
+struct PictureAdapterToy : ObjectToy {
   PictureFormat format;
-  LensFetch fetch;
-  LensPixels pixels;
+  AdapterFetch fetch;
+  AdapterPixels pixels;
 
-  PictureLensToy(ui::Widget* parent, PictureLens& lens) : ObjectToy(parent, lens) {}
+  PictureAdapterToy(ui::Widget* parent, PictureAdapter& adapter) : ObjectToy(parent, adapter) {}
 
   Rect PictureRect() const {
     float aspect = format.width > 0 && format.height > 0 ? float(format.width) / format.height : 1;
@@ -536,9 +537,9 @@ struct PictureLensToy : ObjectToy {
   }
 
   void OnPoll(time::Timer& timer) override {
-    auto lens = LockOwner<PictureLens>();
-    if (!lens) return;
-    WakeOnBufferChange(*this, lens->buffer.target.Unsafe(), fetch, timer);
+    auto adapter = LockOwner<PictureAdapter>();
+    if (!adapter) return;
+    WakeOnBufferChange(*this, adapter->buffer.target.Unsafe(), fetch, timer);
   }
 
   void TransformUpdated(time::Timer& timer) override { WakeAnimationAt(timer.now); }
@@ -546,18 +547,18 @@ struct PictureLensToy : ObjectToy {
   Tock Tick(time::Timer& timer) override {
     Tock tock;
     tock.drawing |= animation::LinearApproach(0, timer.d, kWriteFadeSpeed, fetch.write_alpha);
-    auto lens = LockOwner<PictureLens>();
-    if (!lens) return tock;
+    auto adapter = LockOwner<PictureAdapter>();
+    if (!adapter) return tock;
     PictureFormat new_format;
     {
-      auto lock = std::lock_guard(lens->mutex);
-      new_format = lens->format;
+      auto lock = std::lock_guard(adapter->mutex);
+      new_format = adapter->format;
     }
     if (new_format != format) {
       format = new_format;
       tock |= Tock::Shape;
     }
-    auto buffer = lens->buffer->FindInterface();
+    auto buffer = adapter->buffer->FindInterface();
     if (!buffer || format.width == 0 || format.height == 0 || format.row_stride == 0) return tock;
     SkISize size = ScreenPreviewSize(*this, PictureRect(), fetch, timer, tock);
     size = {std::min<int>(size.width(), format.width), std::min<int>(size.height(), format.height)};
@@ -570,13 +571,13 @@ struct PictureLensToy : ObjectToy {
   SkPath Shape() const override { return SkPath::Rect(PictureRect()); }
 
   void Draw(SkCanvas& canvas) const override {
-    DrawLensImage(canvas, PictureRect(), pixels.image.get(), SkFilterMode::kLinear);
+    DrawAdapterImage(canvas, PictureRect(), pixels.image.get(), SkFilterMode::kLinear);
     DrawBorder(canvas, PictureRect(), fetch);
   }
 };
 
-std::unique_ptr<ObjectToy> PictureLens::MakeToy(ui::Widget* parent) {
-  return std::make_unique<PictureLensToy>(parent, *this);
+std::unique_ptr<ObjectToy> PictureAdapter::MakeToy(ui::Widget* parent) {
+  return std::make_unique<PictureAdapterToy>(parent, *this);
 }
 
 }  // namespace automat::library

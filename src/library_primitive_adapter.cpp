@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Automat Authors
 // SPDX-License-Identifier: MIT
 
-#include "library_small_buffer.hpp"
+#include "library_primitive_adapter.hpp"
 
 #include <include/core/SkPath.h>
 
@@ -24,18 +24,18 @@
 
 namespace automat::library {
 
-SmallBuffer::SmallBuffer(Buffer target) { buffer->Connect(target); }
+PrimitiveAdapter::PrimitiveAdapter(Buffer target) { buffer->Connect(target); }
 
-string_view SmallBuffer::Name() const { return "Small Buffer"; }
+string_view PrimitiveAdapter::Name() const { return "Primitive Adapter"; }
 
-Ptr<Object> SmallBuffer::OnClone() const {
-  auto ret = MAKE_PTR(SmallBuffer, buffer->FindInterface());
+Ptr<Object> PrimitiveAdapter::OnClone() const {
+  auto ret = MAKE_PTR(PrimitiveAdapter, buffer->FindInterface());
   ret->type = type;
   ret->size = size;
   return ret;
 }
 
-Str SmallBuffer::text_Impl::OnGet() {
+Str PrimitiveAdapter::text_Impl::OnGet() {
   auto target = obj->buffer->FindInterface();
   if (!target) return {};
   Str bytes;
@@ -64,7 +64,7 @@ Str SmallBuffer::text_Impl::OnGet() {
   return f("(type={}?)", (int)type);
 }
 
-void SmallBuffer::text_Impl::OnSet(StrView text) {
+void PrimitiveAdapter::text_Impl::OnSet(StrView text) {
   auto target = obj->buffer->FindInterface();
   if (!target) return;
   auto type = obj->type;
@@ -104,13 +104,13 @@ void SmallBuffer::text_Impl::OnSet(StrView text) {
   obj->WakeToys();
 }
 
-void SmallBuffer::SerializeState(ObjectSerializer& writer) const {
+void PrimitiveAdapter::SerializeState(ObjectSerializer& writer) const {
   writer.Key("value_type");
   StrView name = kTypeNames[(int)type];
   writer.String(name.data(), name.size());
 }
 
-bool SmallBuffer::DeserializeKey(ObjectDeserializer& d, StrView key) {
+bool PrimitiveAdapter::DeserializeKey(ObjectDeserializer& d, StrView key) {
   if (key == "value_type") {
     Status status;
     Str type_name;
@@ -138,7 +138,7 @@ static const SkPath kTypeTextPath = PathFromSVG(kTypeTextSVG, SVGUnit_Millimeter
 
 namespace {
 
-using Type = SmallBuffer::Type;
+using Type = PrimitiveAdapter::Type;
 
 struct TypeButton : ui::ShapeWidget {
   ui::Clickable clickable;
@@ -153,38 +153,39 @@ struct TypeButton : ui::ShapeWidget {
   Tock Tick(time::Timer& t) override { return clickable.Tick(t); }
   Interface FindOption(ui::Pointer&, ui::ActionTrigger trigger) override {
     if (trigger != ui::PointerButton::Left) return {};
-    auto small_buffer = static_cast<SmallBufferToy&>(*parent).LockOwner<SmallBuffer>();
-    return small_buffer ? small_buffer->cycle_type.Bind() : Interface();
+    auto primitive_adapter =
+        static_cast<PrimitiveAdapterToy&>(*parent).LockOwner<PrimitiveAdapter>();
+    return primitive_adapter ? primitive_adapter->cycle_type.Bind() : Interface();
   }
 };
 
 }  // namespace
 
-struct SmallBufferToy::TextField : ui::TextFieldBase {
-  TextField(SmallBufferToy& toy, SmallBuffer& small_buffer)
-      : TextFieldBase(&toy, small_buffer, SmallBuffer::text_tbl) {}
+struct PrimitiveAdapterToy::TextField : ui::TextFieldBase {
+  TextField(PrimitiveAdapterToy& toy, PrimitiveAdapter& primitive_adapter)
+      : TextFieldBase(&toy, primitive_adapter, PrimitiveAdapter::text_tbl) {}
   SkPath Shape() const override;
   void Draw(SkCanvas&) const override;
   int IndexFromPosition(float x) const override;
   Vec2 PositionFromIndex(int index) const override;
 };
 
-std::unique_ptr<ObjectToy> SmallBuffer::MakeToy(ui::Widget* parent) {
-  return std::make_unique<SmallBufferToy>(parent, *this);
+std::unique_ptr<ObjectToy> PrimitiveAdapter::MakeToy(ui::Widget* parent) {
+  return std::make_unique<PrimitiveAdapterToy>(parent, *this);
 }
 
-SmallBufferToy::SmallBufferToy(ui::Widget* parent, SmallBuffer& small_buffer)
-    : ObjectToy(parent, small_buffer),
-      text_field(new TextField(*this, small_buffer)),
+PrimitiveAdapterToy::PrimitiveAdapterToy(ui::Widget* parent, PrimitiveAdapter& primitive_adapter)
+    : ObjectToy(parent, primitive_adapter),
+      text_field(new TextField(*this, primitive_adapter)),
       type_button(new TypeButton(this, kTypeTextPath)),
-      size(small_buffer.size) {
+      size(primitive_adapter.size) {
   layers.OrderInside(type_button.get());
   layers.OrderInside(text_field.get());
 }
 
-SmallBufferToy::~SmallBufferToy() = default;
+PrimitiveAdapterToy::~PrimitiveAdapterToy() = default;
 
-ui::Font& SmallBufferToy::GetFont(Type type) {
+ui::Font& PrimitiveAdapterToy::GetFont(Type type) {
   if (type == Type::TypeCount) {
     return ui::GetFont();
   }
@@ -211,30 +212,31 @@ static float MaxTextHeight() {
   static const float max_text_height = [] {
     float max_text_height = 0;
     for (int i = 0; i < (int)Type::TypeCount; i++) {
-      max_text_height = std::max(max_text_height, SmallBufferToy::GetFont((Type)i).letter_height);
+      max_text_height =
+          std::max(max_text_height, PrimitiveAdapterToy::GetFont((Type)i).letter_height);
     }
     return max_text_height;
   }();
   return max_text_height;
 }
 
-float SmallBufferToy::VerticalMargin() {
+float PrimitiveAdapterToy::VerticalMargin() {
   static const float vertical_margin = MaxTextHeight() + ui::kMargin * 2 < ui::kMinimalTouchableSize
                                            ? (ui::kMinimalTouchableSize - MaxTextHeight()) / 2
                                            : ui::kMargin;
   return vertical_margin;
 }
 
-float SmallBufferToy::Height() {
+float PrimitiveAdapterToy::Height() {
   static const float height =
       std::max(MaxTextHeight() + ui::kMargin * 2, ui::kMinimalTouchableSize);
   return height;
 }
 
-float SmallBufferToy::Width(Size bytes) {
+float PrimitiveAdapterToy::Width(Size bytes) {
   static const auto widths = [] {
-    std::array<float, SmallBuffer::kMaxBytes + 1> widths;
-    for (Size bytes = 0; bytes <= SmallBuffer::kMaxBytes; bytes++) {
+    std::array<float, PrimitiveAdapter::kMaxBytes + 1> widths;
+    for (Size bytes = 0; bytes <= PrimitiveAdapter::kMaxBytes; bytes++) {
       float width = ui::kMinimalTouchableSize;
       for (int type_i = 0; type_i < (int)Type::TypeCount; type_i++) {
         auto type = (Type)type_i;
@@ -269,11 +271,11 @@ float SmallBufferToy::Width(Size bytes) {
     }
     return widths;
   }();
-  assert(bytes <= SmallBuffer::kMaxBytes);
+  assert(bytes <= PrimitiveAdapter::kMaxBytes);
   return widths[bytes];
 }
 
-void SmallBufferToy::OnPoll(time::Timer& timer) {
+void PrimitiveAdapterToy::OnPoll(time::Timer& timer) {
   text_field->Poll(timer);
   if (buffer_monitor == nullptr) return;
   uint32_t current = buffer_monitor->load(std::memory_order_relaxed);
@@ -282,17 +284,17 @@ void SmallBufferToy::OnPoll(time::Timer& timer) {
   WakeAnimationAt(timer.last);
 }
 
-ui::Tock SmallBufferToy::Tick(time::Timer&) {
+ui::Tock PrimitiveAdapterToy::Tick(time::Timer&) {
   Tock tock;
   text_field->WakeAnimation();
   Size new_size = 0;
-  if (auto small_buffer = LockOwner<SmallBuffer>()) {
-    if (small_buffer->buffer.target != shown_buffer) {
-      shown_buffer = small_buffer->buffer.target;
+  if (auto primitive_adapter = LockOwner<PrimitiveAdapter>()) {
+    if (primitive_adapter->buffer.target != shown_buffer) {
+      shown_buffer = primitive_adapter->buffer.target;
       auto buffer = shown_buffer.Lock();
       buffer_monitor = buffer && buffer.table->monitor ? buffer.table->monitor(buffer) : nullptr;
     }
-    auto new_type = small_buffer->type;
+    auto new_type = primitive_adapter->type;
     if (type != new_type) {
       type = new_type;
       text_field->RedrawThisFrame();
@@ -315,7 +317,7 @@ ui::Tock SmallBufferToy::Tick(time::Timer&) {
       }
       shape_widget.WakeAnimation();
     }
-    new_size = small_buffer->size;
+    new_size = primitive_adapter->size;
   }
   if (new_size != size) {
     size = new_size;
@@ -332,7 +334,7 @@ ui::Tock SmallBufferToy::Tick(time::Timer&) {
   return tock;
 }
 
-void SmallBufferToy::Draw(SkCanvas& canvas) const {
+void PrimitiveAdapterToy::Draw(SkCanvas& canvas) const {
   SkPaint background_paint;
   background_paint.setColor(SK_ColorWHITE);
   auto shape = Shape();
@@ -340,27 +342,27 @@ void SmallBufferToy::Draw(SkCanvas& canvas) const {
   BakeChildren(canvas);
 }
 
-RRect SmallBufferToy::CoarseBounds() const {
+RRect PrimitiveAdapterToy::CoarseBounds() const {
   return RRect::MakeSimple(
       Rect::MakeAtZero<::LeftX, ::BottomY>(Width(size), Height()).MoveBy({0, -VerticalMargin()}),
       Height() / 2);
 }
 
-SkPath SmallBufferToy::Shape() const { return SkPath::RRect(CoarseBounds().sk); }
+SkPath PrimitiveAdapterToy::Shape() const { return SkPath::RRect(CoarseBounds().sk); }
 
-Vec2AndDir SmallBufferToy::ArgStart(const Interface::Table& arg) {
-  if (&arg == &SmallBuffer::buffer_tbl) {
+Vec2AndDir PrimitiveAdapterToy::ArgStart(const Interface::Table& arg) {
+  if (&arg == &PrimitiveAdapter::buffer_tbl) {
     return Vec2AndDir{.pos = CoarseBounds().rect.LeftCenter(), .dir = 180_deg};
   }
   return ObjectToy::ArgStart(arg);
 }
 
-SkPath SmallBufferToy::TextField::Shape() const {
-  return static_cast<SmallBufferToy&>(*parent).Shape();
+SkPath PrimitiveAdapterToy::TextField::Shape() const {
+  return static_cast<PrimitiveAdapterToy&>(*parent).Shape();
 }
 
-void SmallBufferToy::TextField::Draw(SkCanvas& canvas) const {
-  auto& toy = static_cast<SmallBufferToy&>(*parent);
+void PrimitiveAdapterToy::TextField::Draw(SkCanvas& canvas) const {
+  auto& toy = static_cast<PrimitiveAdapterToy&>(*parent);
   SkPaint text_paint;
   text_paint.setColor(SK_ColorBLACK);
   auto& font = GetFont(toy.type);
@@ -370,12 +372,12 @@ void SmallBufferToy::TextField::Draw(SkCanvas& canvas) const {
 
 static constexpr Vec2 kTextPos = {ui::kMargin, 0};
 
-int SmallBufferToy::TextField::IndexFromPosition(float local_x) const {
-  auto& toy = static_cast<SmallBufferToy&>(*parent);
+int PrimitiveAdapterToy::TextField::IndexFromPosition(float local_x) const {
+  auto& toy = static_cast<PrimitiveAdapterToy&>(*parent);
   return GetFont(toy.type).IndexFromPosition(text, local_x - kTextPos.x);
 }
-Vec2 SmallBufferToy::TextField::PositionFromIndex(int index) const {
-  auto& toy = static_cast<SmallBufferToy&>(*parent);
+Vec2 PrimitiveAdapterToy::TextField::PositionFromIndex(int index) const {
+  auto& toy = static_cast<PrimitiveAdapterToy&>(*parent);
   return kTextPos + Vec2(GetFont(toy.type).PositionFromIndex(text, index), 0);
 }
 

@@ -38,15 +38,14 @@ objects when such a board exists (`MakeGearBetween`, src/sync.cpp). Timers are k
 (src/timer_thread.hpp), so an object on several boards has one schedule.
 
 The structural holders are `Location::object`, `Board::locations`, `Board::wallpaper`
-(docs/parrots/Boards.md), `Timeline::tracks`, `ProgramLauncher::launch`, `Register::small_buffer`
-and `Instruction::small_buffer`, the Small Buffer that a Register owns and that an Instruction owns
-when its opcode has an immediate (docs/parrots/Buffer.md), and `Container::State::items`, the
-objects of every container with the default state (see Containers below). Every
-other reference to an Object stays a `Ptr`: locals, task
-targets, the locations dragged by a pointer, prototypes, the results of an owner walk. A `Ptr`
-keeps an object alive without becoming its owner, so an object held only by temporaries reports
-no owners. A holder becomes an `Owned` link exactly when a query for the object's owners should
-find it.
+(docs/parrots/Boards.md), `Timeline::tracks`, `ProgramLauncher::launch`,
+`Register::primitive_adapter` and `Instruction::primitive_adapter`, the Primitive Adapter that a
+Register owns and that an Instruction owns when its opcode has an immediate
+(docs/parrots/Buffer.md), and `Container::State::items`, the objects of every container with the
+default state (see Containers below). Every other reference to an Object stays a `Ptr`: locals, task
+targets, the locations dragged by a pointer, prototypes, the results of an owner walk. A `Ptr` keeps
+an object alive without becoming its owner, so an object held only by temporaries reports no owners.
+A holder becomes an `Owned` link exactly when a query for the object's owners should find it.
 
 ## Containers
 

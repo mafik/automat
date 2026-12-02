@@ -203,10 +203,10 @@ Instruction::Instruction(const Instruction& other)
       jump_arg(other.jump_arg),
       base_toc(other.base_toc) {
   toc.store(&base_toc, std::memory_order_relaxed);
-  if (other.small_buffer) {
-    small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
-    small_buffer->type = other.small_buffer->type;
-    small_buffer->size = other.small_buffer->size;
+  if (other.primitive_adapter) {
+    primitive_adapter = MAKE_PTR(PrimitiveAdapter, buffer.Bind());
+    primitive_adapter->type = other.primitive_adapter->type;
+    primitive_adapter->size = other.primitive_adapter->size;
   }
 }
 
@@ -220,12 +220,12 @@ void Instruction::UpdateToC() {
   bool has_immediate = mc::ImmediateSize(mc_inst) > 0;
   base_toc[5] = has_immediate ? &buffer_tbl : nullptr;
   if (!has_immediate) {
-    small_buffer = nullptr;
-  } else if (!small_buffer) {
-    small_buffer = MAKE_PTR(SmallBuffer, buffer.Bind());
-    small_buffer->type = SmallBuffer::Type::Unsigned;
+    primitive_adapter = nullptr;
+  } else if (!primitive_adapter) {
+    primitive_adapter = MAKE_PTR(PrimitiveAdapter, buffer.Bind());
+    primitive_adapter->type = PrimitiveAdapter::Type::Unsigned;
   }
-  if (has_immediate) small_buffer->size = mc::ImmediateSize(mc_inst);
+  if (has_immediate) primitive_adapter->size = mc::ImmediateSize(mc_inst);
   ReattachHooks();
 }
 
@@ -3047,8 +3047,8 @@ struct LoopConditionCodeWidget : public EnumKnobWidget {
 
 Instruction::Widget::Widget(ui::Widget* parent, Object& object) : ObjectToy(parent, object) {
   auto instruction = LockObject<Instruction>();
-  if (instruction->small_buffer) {
-    imm_toy = std::make_unique<SmallBufferToy>(this, *instruction->small_buffer);
+  if (instruction->primitive_adapter) {
+    imm_toy = std::make_unique<PrimitiveAdapterToy>(this, *instruction->primitive_adapter);
     imm_toy->local_to_parent.setIdentity();
   }
   auto tokens = PrintInstruction(instruction->mc_inst);
@@ -3438,14 +3438,14 @@ void Instruction::SerializeState(ObjectSerializer& writer) const {
   writer.String(opcode_name.data(), opcode_name.size());
   auto this_mut = const_cast<Instruction*>(this);
   Str imm_bytes;
-  if (small_buffer) {
+  if (primitive_adapter) {
     BufferGuard guard(this_mut->buffer.Bind());
     imm_bytes = Str(guard.bytes.data(), guard.bytes.size());
   }
-  auto imm_type = small_buffer ? small_buffer->type : SmallBuffer::Type::Unsigned;
+  auto imm_type = primitive_adapter ? primitive_adapter->type : PrimitiveAdapter::Type::Unsigned;
   if (!imm_bytes.empty()) {
     writer.Key("immediate_mode");
-    StrView mode_name = SmallBuffer::kTypeNames[(int)imm_type];
+    StrView mode_name = PrimitiveAdapter::kTypeNames[(int)imm_type];
     writer.String(mode_name.data(), mode_name.size());
   }
   if (mc_inst.getNumOperands() > 0) {
@@ -3456,18 +3456,18 @@ void Instruction::SerializeState(ObjectSerializer& writer) const {
       auto& operand = mc_inst.getOperand(i);
       if (operand.isImm()) {
         has_imm = true;
-        if (imm_type == SmallBuffer::Type::Signed) {
+        if (imm_type == PrimitiveAdapter::Type::Signed) {
           writer.Int64(operand.getImm());
-        } else if (imm_type == SmallBuffer::Type::Unsigned) {
+        } else if (imm_type == PrimitiveAdapter::Type::Unsigned) {
           writer.Uint64(operand.getImm());
-        } else if (imm_type == SmallBuffer::Type::Hexadecimal) {
+        } else if (imm_type == PrimitiveAdapter::Type::Hexadecimal) {
           while (imm_bytes.size() < 8) {
             imm_bytes += '\0';
           }
           uint64_t value = *reinterpret_cast<uint64_t*>(imm_bytes.data());
           auto str = f("{:x}", value);
           writer.String(str.data(), str.size());
-        } else if (imm_type == SmallBuffer::Type::Text) {
+        } else if (imm_type == PrimitiveAdapter::Type::Text) {
           writer.String(imm_bytes.data(), imm_bytes.size());
         }
       } else if (operand.isReg()) {
@@ -3518,19 +3518,19 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
   } else if (key == "immediate_mode") {
     Str mode_name;
     d.Get(mode_name, status);
-    auto& names = SmallBuffer::kTypeNames;
+    auto& names = PrimitiveAdapter::kTypeNames;
     auto found = std::find(std::begin(names), std::end(names), mode_name);
     if (!OK(status)) {
       AppendErrorMessage(status) += "Immediate mode must be a string";
     } else if (found == std::end(names)) {
       AppendErrorMessage(status) += "Unknown immediate mode";
-    } else if (!small_buffer) {
+    } else if (!primitive_adapter) {
       AppendErrorMessage(status) += "Opcode has no immediate";
     } else {
-      small_buffer->type = (SmallBuffer::Type)(found - std::begin(names));
+      primitive_adapter->type = (PrimitiveAdapter::Type)(found - std::begin(names));
     }
   } else if (key == "operands") {
-    auto imm_type = small_buffer ? small_buffer->type : SmallBuffer::Type::Unsigned;
+    auto imm_type = primitive_adapter ? primitive_adapter->type : PrimitiveAdapter::Type::Unsigned;
     auto& instr_info = assembler.mc_instr_info->get(mc_inst.getOpcode());
     for (auto operand_i : ArrayView(d, status)) {
       if (operand_i >= instr_info.getNumOperands()) {
@@ -3562,7 +3562,7 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
         mc_inst.addOperand(MCOperand::createReg(reg_i->second));
       } else {
         // Immediate
-        if (imm_type == SmallBuffer::Type::Signed) {
+        if (imm_type == PrimitiveAdapter::Type::Signed) {
           int64_t immediate;
           d.Get(immediate, status);
           if (!OK(status)) {
@@ -3575,7 +3575,7 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
             break;
           }
           mc_inst.addOperand(MCOperand::createImm(immediate));
-        } else if (imm_type == SmallBuffer::Type::Unsigned) {
+        } else if (imm_type == PrimitiveAdapter::Type::Unsigned) {
           uint64_t immediate;
           d.Get(immediate, status);
           if (!OK(status)) {
@@ -3588,8 +3588,8 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
             break;
           }
           mc_inst.addOperand(MCOperand::createImm(immediate));
-        } else if (imm_type == SmallBuffer::Type::Hexadecimal ||
-                   imm_type == SmallBuffer::Type::Text) {
+        } else if (imm_type == PrimitiveAdapter::Type::Hexadecimal ||
+                   imm_type == PrimitiveAdapter::Type::Text) {
           Str str;
           d.Get(str, status);
           if (!OK(status)) {
@@ -3601,7 +3601,7 @@ bool Instruction::DeserializeKey(ObjectDeserializer& d, StrView key) {
             msg += " must be a string";
             break;
           }
-          if (imm_type == SmallBuffer::Type::Hexadecimal) {
+          if (imm_type == PrimitiveAdapter::Type::Hexadecimal) {
             uint64_t value = 0;
             std::from_chars(str.data(), str.data() + str.size(), value, 16);
             mc_inst.addOperand(MCOperand::createImm(value));

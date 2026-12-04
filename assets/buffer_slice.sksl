@@ -1,0 +1,59 @@
+// kind=shader
+
+// SPDX-FileCopyrightText: Copyright 2026 Automat Authors
+// SPDX-License-Identifier: MIT
+
+// Warning: coded with a stochastic parrot
+
+uniform shader bytes;
+uniform shader palette;
+uniform float4 rect;
+uniform float pixel;
+uniform float2 size;
+uniform float records_per_row;
+uniform float record_texels;
+uniform float groups;
+uniform float record_gap;
+uniform float group_gap;
+uniform float band_rows;
+uniform float bands;
+uniform float last_row_texels;
+uniform float palette_row;
+uniform half4 paper_color;
+uniform half4 separator_color;
+
+half4 main(float2 p) {
+  float x = (p.x - rect.x) / pixel;
+  float y = (rect.y - p.y) / pixel;
+  float group_width = (rect.z / pixel - (groups - 1) * group_gap) / groups;
+  float group = min(floor(x / (group_width + group_gap)), groups - 1);
+  float x_in_group = x - group * (group_width + group_gap);
+  if (x_in_group >= group_width) {
+    return paper_color;
+  }
+  float record_width = (group_width - (records_per_row - 1) * record_gap) / records_per_row;
+  float record = min(floor(x_in_group / (record_width + record_gap)), records_per_row - 1);
+  float x_in_record = x_in_group - record * (record_width + record_gap);
+  if (x_in_record >= record_width) {
+    return paper_color;
+  }
+  float column =
+      record * record_texels + min(floor(x_in_record / record_width * record_texels),
+                                   record_texels - 1);
+  float group_rows = ceil(size.y / groups);
+  float row_height = rect.w / pixel / group_rows;
+  float first_row = group * group_rows;
+  for (int i = 1; i < 3; ++i) {
+    float boundary = float(i) * band_rows;
+    if (float(i) < bands && boundary > first_row && boundary < first_row + group_rows &&
+        abs(y - (boundary - first_row) * row_height) < 0.5) {
+      return separator_color;
+    }
+  }
+  float row = first_row + floor(y / row_height);
+  if (row >= size.y || (row == size.y - 1 && column >= last_row_texels)) {
+    return paper_color;
+  }
+  float value = bytes.eval(float2(column, row) + 0.5).r;
+  return palette.eval(float2(floor(value * 255 + 0.5) + 0.5, palette_row + 0.5));
+}

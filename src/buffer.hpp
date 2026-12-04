@@ -20,7 +20,7 @@ struct Buffer : Interface {
     Locked<Buffer> (*lock)(Buffer, Span<char>& bytes) = [](Buffer, Span<char>&) {
       return Locked<Buffer>();
     };
-    void (*unlock)(Buffer, bool written) = [](Buffer, bool) {};
+    void (*unlock)(Buffer, bool written) = nullptr;
     bool writable = true;  // polite advice
     // (optional) Counter incremented after every update.
     // Meant to be used through `PollChanged`.
@@ -85,7 +85,7 @@ struct BufferGuard {
   explicit BufferGuard(Buffer target) : buffer(target.table->lock(target, bytes)) {}
   BufferGuard(const BufferGuard&) = delete;
   ~BufferGuard() {
-    if (buffer) buffer.table->unlock(buffer, written);
+    if (buffer && buffer.table->unlock) buffer.table->unlock(buffer, written);
   }
 };
 

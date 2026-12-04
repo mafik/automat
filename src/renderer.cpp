@@ -1571,6 +1571,7 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
   {
     ZoneScopedN("Wait for GPU");
     render_fence.Wait();
+    vk::ReleaseFinishedTextureUploads();
     while (foreground_rendering_jobs) {
       vk::graphite_context->checkAsyncWorkCompletion();
     }

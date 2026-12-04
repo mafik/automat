@@ -11,7 +11,7 @@
 #include "command.hpp"
 #include "deserializer.hpp"
 #include "gtest.hpp"
-#include "library_buffer_slice.hpp"
+#include "library_buffer_adapters.hpp"
 #include "object.hpp"
 #include "sync.hpp"
 
@@ -392,12 +392,16 @@ TEST(BufferSliceTest, SetRange) {
 
 TEST(BufferSliceTest, CloneAndSerialize) {
   auto source = MAKE_PTR(CountingBuffer);
-  auto slice = MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{0x10, UINT64_MAX - 15});
+  BufferHint hint = {.kind = BufferHint::Kind::Pointers, .period = 24};
+  auto slice =
+      MAKE_PTR(BufferSlice, source->buffer.Bind(), AddressRange{0x10, UINT64_MAX - 15}, hint);
   Ptr<Object> copy = slice->Clone();
   auto& slice_copy = dynamic_cast<BufferSlice&>(*copy);
   EXPECT_EQ(slice_copy.GetRange().begin, 0x10);
   EXPECT_EQ(slice_copy.GetRange().end, UINT64_MAX - 15);
-  EXPECT_FALSE(slice_copy.source->IsConnected());
+  EXPECT_EQ(slice_copy.GetHint().kind, BufferHint::Kind::Pointers);
+  EXPECT_EQ(slice_copy.GetHint().period, 24);
+  EXPECT_EQ(slice_copy.source->FindInterface().object_ptr, source.Get());
 
   rapidjson::StringBuffer json;
   ObjectSerializer writer(json);
@@ -414,6 +418,8 @@ TEST(BufferSliceTest, CloneAndSerialize) {
   EXPECT_TRUE(OK(status)) << status.ToStr();
   EXPECT_EQ(loaded->GetRange().begin, 0x10);
   EXPECT_EQ(loaded->GetRange().end, UINT64_MAX - 15);
+  EXPECT_EQ(loaded->GetHint().kind, BufferHint::Kind::Pointers);
+  EXPECT_EQ(loaded->GetHint().period, 24);
 }
 
 }  // namespace

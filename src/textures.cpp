@@ -3,16 +3,20 @@
 #include "textures.hpp"
 
 #include <include/core/SkData.h>
+#include <include/core/SkImageInfo.h>
 #include <include/core/SkMatrix.h>
 #include <include/core/SkShader.h>
 #include <include/gpu/graphite/Image.h>
 #include <include/gpu/graphite/Recording.h>
 
+#include <algorithm>
+#include <cstring>
 #include <tracy/Tracy.hpp>
 
 #include "concurrentqueue.hpp"
 #include "crt.hpp"
 #include "embedded.hpp"
+#include "error_recovery.hpp"
 #include "log.hpp"
 #include "math.hpp"
 #include "thread_name.hpp"
@@ -213,6 +217,63 @@ void AutomatImageProvider::TickCache() {
     }
   }
   last_tick = time::SteadyNow();
+}
+
+bool UploadTextures(Span<const char> bytes, Span<const vk::TextureUpload> uploads,
+                    Span<sk_sp<SkImage>> out_images, Fn<void()> on_copy_done) {
+  if (!image_provider || !image_provider->upload_recorder) {
+    if (on_copy_done) on_copy_done();
+    return false;
+  }
+  const bool wait_for_copy = on_copy_done == nullptr;
+  bool submitted = false;
+  {
+    auto lock = std::lock_guard(image_provider->mutex);
+    submitted = vk::UploadTexturesDirect(image_provider->upload_recorder, bytes, uploads,
+                                         out_images, std::move(on_copy_done));
+    for (const sk_sp<SkImage>& image : out_images) {
+      if (image && image->hasMipmaps()) image_provider->has_uploads = true;
+    }
+  }
+  if (submitted && wait_for_copy) vk::WaitForTextureUploads();
+  for (int i = 0; i < (int)uploads.size(); ++i) {
+    const vk::TextureUpload& upload = uploads[i];
+    if (out_images[i] || upload.regions.empty()) continue;
+    const size_t texel_size = SkColorTypeBytesPerPixel(upload.color_type);
+    const size_t row_bytes = size_t(upload.width) * texel_size;
+    sk_sp<SkData> pixels = SkData::MakeUninitialized(row_bytes * upload.height);
+    bool copied = false;
+    ERROR_RECOVERY_TRY {
+      auto* dst = (char*)pixels->writable_data();
+      for (const vk::TextureUpload::Region& region : upload.regions) {
+        for (uint32_t y = 0; y < region.extent_h; ++y) {
+          char* row = dst + (region.dst_y + y) * row_bytes + region.dst_x * texel_size;
+          memcpy(row,
+                 bytes.data() + region.byte_offset + size_t(y) * region.row_length * texel_size,
+                 region.extent_w * texel_size);
+          if (upload.color_type == kRGB_888x_SkColorType) {
+            for (uint32_t x = 0; x < region.extent_w; ++x) row[4 * x + 3] = (char)0xff;
+          }
+        }
+      }
+      copied = true;
+    }
+    ERROR_RECOVERY_CATCH(error) {}
+    if (!copied) continue;
+    SkColorType raster_type =
+        upload.color_type == kRGB_888x_SkColorType ? kRGBA_8888_SkColorType : upload.color_type;
+    sk_sp<SkImage> raster = SkImages::RasterFromData(
+        SkImageInfo::Make(upload.width, upload.height, raster_type, kOpaque_SkAlphaType),
+        std::move(pixels), row_bytes);
+    auto lock = std::lock_guard(image_provider->mutex);
+    image_provider->has_uploads = true;
+    out_images[i] = SkImages::TextureFromImage(image_provider->upload_recorder, raster,
+                                               {.fMipmapped = upload.mipmapped});
+  }
+  for (int i = 0; i < (int)uploads.size(); ++i) {
+    if (!uploads[i].regions.empty() && out_images[i] == nullptr) return false;
+  }
+  return true;
 }
 
 namespace textures {

@@ -35,7 +35,10 @@ implementer has one.
 - `unlock(written)` is called on the buffer that `lock` returned, never on a provider that passed
   its lock on. `written` tells the buffer whether the caller may have changed the bytes, so that it
   does the work that follows a change (waking toys, encoding machine code) only after a write. The
-  default does nothing.
+  entry is null for a provider without such work, and the guard then calls nothing. A null entry
+  also tells the toys of the adapters that the bytes stay readable after the guard while the object
+  of the buffer lives, so their texture uploads do not wait for the GPU
+  (`docs/parrots/Buffer Adapters.md`).
 - `writable` is false for a provider whose bytes must not be written. The default is true. Code
   that writes tests it on the buffer that holds the lock (`guard.buffer`).
 - `monitor` returns an atomic counter that the provider increments after every change of its
@@ -51,11 +54,11 @@ implementer has one.
 ## The guard
 
 `BufferGuard` holds `bytes` and `buffer`, the `Locked<Buffer>` that `lock` returned, and `written`,
-which the code that writes sets. It calls `lock` when it is made and, when `buffer` is not empty,
-`unlock(written)` when it is destroyed, so an early return cannot leave a buffer locked. One guard
-type serves readers and writers: a writer tests `guard.buffer.table->writable`, writes into
-`bytes` and sets `written`. `bytes` is declared before `buffer`, because `lock` stores into it while
-`buffer` is initialized.
+which the code that writes sets. It calls `lock` when it is made and, when `buffer` is not empty and
+its table has an `unlock` entry, `unlock(written)` when it is destroyed, so an early return cannot
+leave a buffer locked. One guard type serves readers and writers: a writer tests
+`guard.buffer.table->writable`, writes into `bytes` and sets `written`. `bytes` is declared before
+`buffer`, because `lock` stores into it while `buffer` is initialized.
 
 A guard is held for one short access on one thread: a provider may stop other threads while it is
 locked (the Assembler pauses the machine code). Code that needs several registers at once locks the
@@ -275,11 +278,11 @@ When the `scissors` chain does not reach a live `MemMeld`, `lock` returns an emp
 
 ### Buffer Slice
 
-`library::BufferSlice` (src/library_buffer_slice.hpp, src/library_buffer_slice.cpp) exposes a part
-of the bytes of another Buffer: the Buffer that its argument `source` points to, cut to the offsets
-`[begin, end)` of its `range`. Its offsets are positions in the bytes of the source, so it slices
-flat buffers such as the Buffer of a File, of an Assembler, of a Register or of another Buffer
-Slice. The Cropped MemMeld selects by addresses of the target instead.
+`library::BufferSlice` (src/library_buffer_adapters.hpp, src/library_buffer_adapters.cpp) exposes
+a part of the bytes of another Buffer: the Buffer that its argument `source` points to, cut to the
+offsets `[begin, end)` of its `range`. Its offsets are positions in the bytes of the source, so it
+slices flat buffers such as the Buffer of a File, of an Assembler, of a Register or of another
+Buffer Slice. The Cropped MemMeld selects by addresses of the target instead.
 
 - `lock` locks the source and narrows `bytes` to the part of the returned bytes that `range`
   selects. A `range` that does not fit is clamped to the returned bytes: a `begin` at or past their
@@ -289,8 +292,13 @@ Slice. The Cropped MemMeld selects by addresses of the target instead.
   write through a slice reaches that buffer together with the work that it does after a write. A
   slice of a slice adds the offsets of both. A slice without a source, or whose source locks
   nothing, returns an empty binding.
-- `BufferSlice::mutex` guards `range`. `SetRange` changes it and wakes the toys, and the next
-  `lock` uses the new range. The default range `{0, UINT64_MAX}` selects all bytes of the source.
+- `BufferSlice::mutex` guards `range` and `hint`. `SetRange` and `SetHint` change them and wake the
+  toys, and the next `lock` uses the new range. The default range `{0, UINT64_MAX}` selects all
+  bytes of the source.
+- `hint` is a `BufferHint` (src/memory_formats.hpp) that states how the toy shows the selected
+  bytes: `kind` (`Data`, `Code`, `Compressed` or `Pointers`) selects the colour map of the bytes,
+  and a `period` above 0 is the size of one record in bytes and selects the table of records. `lock`
+  does not read the hint, so the hint changes no byte that a reader of the Buffer receives.
 - The Buffer has no monitor, because the bytes change when the source changes or when the range
   changes; its observers poll. It has no `AddressSpace`.
 - `source` refuses an end that is not a Buffer, and a Buffer Slice whose chain of sources leads
@@ -298,12 +306,36 @@ Slice. The Cropped MemMeld selects by addresses of the target instead.
 - The argument is named "Source" and the Buffer "Buffer", because links are saved and loaded by
   the names of the interfaces of an object, and with two interfaces named "Buffer" a link to the
   Buffer would load as a link to the argument.
-- `OnClone` copies `range` and leaves `source` unconnected. `Object::Clone` of a container connects
-  the copy of a slice inside it to the same source (`docs/parrots/Object Ownership.md`). `range` is
-  saved as `"range": [begin, end]`.
-- The toy is a white card with a border in the tint of `source`, the name of the object in the
-  upper line and `range` in hexadecimal in the lower line, where `end` stands for an `end` of
-  `UINT64_MAX`. The cable of `source` starts at its left side.
+- `contents` is a `Container` with the default state, as in the adapters
+  (`docs/parrots/Buffer Adapters.md`). It holds the source of the slice when that source belongs to
+  the slice alone, such as another Buffer Slice, and the objects inside it are copied, saved and
+  loaded together with the slice (`docs/parrots/Object Ownership.md`).
+- `OnClone` copies `range` and `hint` and connects the copy to the source of the original, as
+  `PictureAdapter::OnClone` and `PrimitiveAdapter::OnClone` do. When the source lies inside
+  `contents`, `Object::Clone` connects the copy again to the copy of the source. When the source
+  lies outside the slice, such as a File on a board, the copy stays connected to it.
+- `range` is saved as `"range": [begin, end]`, `kind` as `"kind"` with one of the names `"data"`,
+  `"code"`, `"compressed"` and `"pointers"`, and `period` as `"period"`. An unknown name, or a
+  period that does not fit in 32 bits, is reported on the slice with `ReportError` and leaves the
+  field unchanged.
+
+#### The toy of a Buffer Slice
+
+The toy shows the selected bytes without text in a square with sides of 4 cm, and the cable of
+`source` starts at its left side. It derives from `BufferAdapterToy`, the base toy of the adapters,
+so its polling, its upload, its cadence and its borders are those of the toy of the Picture Adapter
+(`docs/parrots/Buffer Adapters.md`):
+
+- It locks the Buffer of the slice itself, so it shows the bytes that `lock` returns to every other
+  reader.
+- `OnPoll` polls the Buffer of the source. A slice over a File is therefore idle until the File
+  changes or the monitor of the slice changes, which `SetRange`, `SetHint` and a new link of
+  `source` bump. A slice over a source without a monitor computes a checksum of the shown bytes at
+  every tick, with a wait that grows from 20 ms to 1 s while nothing changes.
+- The bytes are uploaded unchanged as one `R8_UNORM` texture of rows of bytes, as a byte map when
+  `period` is 0 and as a table of records when `period` is above 0. A slice with more rows than one
+  texture of 8 MiB holds is shown as three bands: its start, its middle and its end. The shader in
+  assets/buffer_slice.sksl gives every byte value the colour of the palette of its kind.
 
 ## Memory of another process
 
@@ -318,8 +350,10 @@ The bytes of a MemMeld are the local mirror. Every reader of them must handle th
   resident, so a page beyond the end of such a file is not detected.
 - The target can unmap or truncate memory between a test of residency and the read, so a read can
   still fault. A reader must catch the fault with `ERROR_RECOVERY_TRY`
-  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. A Picture Adapter reads its
-  bytes inside `ERROR_RECOVERY_TRY` and keeps its last picture after a fault.
+  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. The toys of a Picture Adapter
+  and of a Buffer Slice compute the checksum of their bytes inside `ERROR_RECOVERY_TRY` and keep
+  their last textures after a fault; the copy of the GPU that follows reads the same pages without
+  that protection (`docs/parrots/Buffer Adapters.md`).
 
 ## The Primitive Adapter
 
@@ -415,9 +449,12 @@ same bytes can show them differently, and the interface carries no state of any 
 - The Assembler's buffer has no monitor, so a Primitive Adapter connected to it ticks in every
   frame.
 - An observer that reads the bytes of a MemMeld without its `AddressSpace`, such as a Picture
-  Adapter or a Primitive Adapter over a MemMeld or over a Cropped MemMeld whose bytes are the whole
-  local view, reads pages that are not resident, with the effects described in "Memory of another
-  process".
+  Adapter, a Buffer Slice or a Primitive Adapter over a MemMeld or over a Cropped MemMeld whose
+  bytes are the whole local view, reads pages that are not resident, with the effects described in
+  "Memory of another process".
+- The toy of a Buffer Slice with more rows than one texture of 8 MiB holds shows three bands of
+  them, and a table with records longer than the largest texture side shows the first bytes of each
+  record. A write to a byte that is not uploaded changes no texel and draws no red border.
 - `find_lower_bound` of a MemMeld asks `mincore` about every page between the address and the next
   resident page, so a query above a large mapping without resident pages calls `mincore` once per
   1024 pages of that mapping.

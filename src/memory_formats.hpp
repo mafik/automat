@@ -22,4 +22,13 @@ struct PictureFormat {
   bool operator==(const PictureFormat&) const = default;
 };
 
+struct BufferHint {
+  enum class Kind : uint8_t { Data, Code, Compressed, Pointers };
+
+  Kind kind = Kind::Data;
+  uint32_t period = 0;
+
+  bool operator==(const BufferHint&) const = default;
+};
+
 }  // namespace automat

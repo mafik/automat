@@ -5,12 +5,18 @@
 // Vulkan interface.
 
 #include <include/core/SkCanvas.h>
+#include <include/core/SkColorType.h>
 #include <include/core/SkRefCnt.h>
 #include <include/gpu/graphite/BackendSemaphore.h>
 #include <include/gpu/graphite/Context.h>
 #include <include/gpu/vk/VulkanMemoryAllocator.h>
 #include <vulkan/vulkan_core.h>
 
+#include <cstddef>
+#include <cstdint>
+
+#include "fn.hpp"
+#include "span.hpp"
 #include "status.hpp"
 
 #if defined(__linux__)
@@ -35,6 +41,38 @@ void Resize(int width_hint, int height_hint, Status&);
 
 SkCanvas* AcquireCanvas();
 void Present();
+
+struct TextureUpload {
+  struct Region {
+    size_t byte_offset = 0;
+    uint32_t row_length = 0;
+    uint32_t dst_x = 0;
+    uint32_t dst_y = 0;
+    uint32_t extent_w = 0;
+    uint32_t extent_h = 0;
+
+    size_t ByteCount(size_t texel_size) const {
+      return (size_t(extent_h - 1) * row_length + extent_w) * texel_size;
+    }
+  };
+
+  SkColorType color_type = kR8_unorm_SkColorType;
+  int width = 0;
+  int height = 0;
+  bool mipmapped = false;
+  Span<const Region> regions;
+};
+
+// Uploads strided/multi-region bytes via VK_EXT_external_memory_host without Skia's staging copy.
+bool UploadTexturesDirect(skgpu::graphite::Recorder* recorder, Span<const char> bytes,
+                          Span<const TextureUpload> uploads, Span<sk_sp<SkImage>> out_images,
+                          Fn<void()> on_copy_done);
+
+// Releases finished texture upload buffers and runs their completion callbacks.
+void ReleaseFinishedTextureUploads();
+
+// Blocks until all pending UploadTexturesDirect copies finish on the GPU.
+void WaitForTextureUploads();
 
 #if defined(__linux__)
 // Imports a client dmabuf as a GPU-backed image. Tries a zero-copy Vulkan

@@ -7,6 +7,7 @@
 #include <include/core/SkColorSpace.h>
 #include <include/core/SkColorType.h>
 #include <include/core/SkData.h>
+#include <include/core/SkImage.h>
 #include <include/core/SkImageInfo.h>
 #include <include/core/SkSurface.h>
 #include <include/gpu/GpuTypes.h>
@@ -43,9 +44,14 @@
 #include <sys/mman.h>
 #endif
 
+#include <algorithm>
+#include <bit>
+#include <cassert>
 #include <cerrno>
 #include <cstring>
 #include <tracy/Tracy.hpp>
+#include <utility>
+#include <vector>
 
 #include "log.hpp"
 #include "root_widget.hpp"
@@ -78,7 +84,8 @@ PFN_vkGetDeviceProcAddr GetDeviceProcAddr;
   X(EnumerateDeviceExtensionProperties)      \
   X(GetPhysicalDeviceFeatures2)              \
   X(GetPhysicalDeviceMemoryProperties2)      \
-  X(GetPhysicalDeviceProperties2)
+  X(GetPhysicalDeviceProperties2)            \
+  X(GetPhysicalDeviceFormatProperties)
 
 #if defined(_WIN32)
 #define EACH_MEMORY_IMPORT_PROC(X) X(GetMemoryWin32HandlePropertiesKHR)
@@ -86,36 +93,44 @@ PFN_vkGetDeviceProcAddr GetDeviceProcAddr;
 #define EACH_MEMORY_IMPORT_PROC(X) X(GetMemoryFdPropertiesKHR)
 #endif
 
-#define EACH_DEVICE_PROC(X)      \
-  X(GetDeviceQueue)              \
-  X(CreateSwapchainKHR)          \
-  X(DestroySwapchainKHR)         \
-  X(GetSwapchainImagesKHR)       \
-  X(AcquireNextImageKHR)         \
-  X(QueuePresentKHR)             \
-  X(DeviceWaitIdle)              \
-  X(QueueWaitIdle)               \
-  X(DestroyDevice)               \
-  X(CreateSemaphore)             \
-  X(DestroySemaphore)            \
-  X(CreateFence)                 \
-  X(DestroyFence)                \
-  X(ResetFences)                 \
-  X(WaitForFences)               \
-  X(CreateImage)                 \
-  X(DestroyImage)                \
-  X(CreateCommandPool)           \
-  X(DestroyCommandPool)          \
-  X(AllocateCommandBuffers)      \
-  X(BeginCommandBuffer)          \
-  X(EndCommandBuffer)            \
-  X(CmdCopyImage)                \
-  X(QueueSubmit2)                \
-  X(BindImageMemory)             \
-  X(CmdPipelineBarrier2)         \
-  X(AllocateMemory)              \
-  X(FreeMemory)                  \
-  X(GetImageMemoryRequirements2) \
+#define EACH_DEVICE_PROC(X)            \
+  X(GetDeviceQueue)                    \
+  X(CreateSwapchainKHR)                \
+  X(DestroySwapchainKHR)               \
+  X(GetSwapchainImagesKHR)             \
+  X(AcquireNextImageKHR)               \
+  X(QueuePresentKHR)                   \
+  X(DeviceWaitIdle)                    \
+  X(QueueWaitIdle)                     \
+  X(DestroyDevice)                     \
+  X(CreateSemaphore)                   \
+  X(DestroySemaphore)                  \
+  X(CreateFence)                       \
+  X(DestroyFence)                      \
+  X(ResetFences)                       \
+  X(WaitForFences)                     \
+  X(CreateImage)                       \
+  X(DestroyImage)                      \
+  X(CreateCommandPool)                 \
+  X(DestroyCommandPool)                \
+  X(AllocateCommandBuffers)            \
+  X(BeginCommandBuffer)                \
+  X(EndCommandBuffer)                  \
+  X(CmdCopyImage)                      \
+  X(QueueSubmit2)                      \
+  X(BindImageMemory)                   \
+  X(CmdPipelineBarrier2)               \
+  X(AllocateMemory)                    \
+  X(FreeMemory)                        \
+  X(GetImageMemoryRequirements2)       \
+  X(CreateBuffer)                      \
+  X(DestroyBuffer)                     \
+  X(BindBufferMemory)                  \
+  X(GetBufferMemoryRequirements)       \
+  X(CmdCopyBufferToImage)              \
+  X(GetFenceStatus)                    \
+  X(FreeCommandBuffers)                \
+  X(GetMemoryHostPointerPropertiesEXT) \
   EACH_MEMORY_IMPORT_PROC(X)
 
 #define VULKAN_DECLARE(F) PFN_vk##F vk##F;
@@ -228,6 +243,8 @@ std::unique_ptr<graphite::Context> graphite_context, background_context;
 
 sk_sp<skgpu::VulkanMemoryAllocator> memory_allocator;
 bool memory_budget_available = false;  // VK_EXT_memory_budget
+bool external_memory_host_available = false;
+VkDeviceSize min_host_pointer_alignment = 0;
 
 std::unique_ptr<graphite::Recorder> graphite_recorder;
 
@@ -236,9 +253,45 @@ std::unique_ptr<graphite::Recorder> import_recorder;
 
 struct CommandPool {
   VkCommandPool vk_command_pool = VK_NULL_HANDLE;
-  void Create(Status& status);
+  void Create(VkCommandPoolCreateFlags flags, Status& status);
   void Destroy();
-} command_pool;
+} command_pool, upload_command_pool;
+
+struct ImportedBuffer {
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+
+struct PendingUpload {
+  std::vector<ImportedBuffer> sources;
+  std::vector<sk_sp<SkImage>> images;
+  VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  Fn<void()> on_copy_done;
+};
+
+std::vector<PendingUpload> pending_uploads;
+
+static void FinishPendingUpload(PendingUpload& upload) {
+  vkDestroyFence(device, upload.fence, nullptr);
+  if (upload.command_buffer != VK_NULL_HANDLE) {
+    vkFreeCommandBuffers(device, upload_command_pool.vk_command_pool, 1, &upload.command_buffer);
+  }
+  for (ImportedBuffer& source : upload.sources) {
+    vkDestroyBuffer(device, source.buffer, nullptr);
+    vkFreeMemory(device, source.memory, nullptr);
+  }
+  if (upload.on_copy_done) upload.on_copy_done();
+  upload = {};
+}
+
+void ReleaseFinishedTextureUploads() {
+  std::erase_if(pending_uploads, [](PendingUpload& upload) {
+    if (vkGetFenceStatus(device, upload.fence) != VK_SUCCESS) return false;
+    FinishPendingUpload(upload);
+    return true;
+  });
+}
 
 struct Swapchain {
   void DestroyBuffers();
@@ -447,6 +500,16 @@ void Device::Init(Status& status) {
   vk::physical_device.enable_extensions_if_present(skia_extensions);
   memory_budget_available =
       vk::physical_device.enable_extension_if_present(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+  external_memory_host_available =
+      vk::physical_device.enable_extension_if_present(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+  if (external_memory_host_available) {
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host_properties};
+    vkGetPhysicalDeviceProperties2(vk::physical_device, &properties);
+    min_host_pointer_alignment = host_properties.minImportedHostPointerAlignment;
+  }
   // All or nothing per call, so each platform's import extensions go separately.
 #if defined(_WIN32)
   vk::physical_device.enable_extensions_if_present({
@@ -579,11 +642,11 @@ static void InitDeviceFunctions() {
 #undef GET_DEVICE_PROC
 }
 
-void CommandPool::Create(Status& status) {
+void CommandPool::Create(VkCommandPoolCreateFlags flags, Status& status) {
   const VkCommandPoolCreateInfo create_info = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
       .pNext = nullptr,
-      .flags = 0,
+      .flags = flags,
       .queueFamilyIndex = device.graphics_queue_index,
   };
   CHECK_RESULT(vkCreateCommandPool(device, &create_info, nullptr, &vk_command_pool));
@@ -1330,9 +1393,17 @@ void Init(Status& status) {
   InitDeviceFunctions();
   InitGrContext();
 
-  command_pool.Create(status);
+  command_pool.Create(0, status);
   if (!OK(status)) {
     AppendErrorMessage(status) += "Failed to create Vulkan command pool";
+    return;
+  }
+
+  upload_command_pool.Create(
+      VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+      status);
+  if (!OK(status)) {
+    AppendErrorMessage(status) += "Failed to create Vulkan upload command pool";
     return;
   }
 
@@ -1350,6 +1421,8 @@ void Destroy() {
     swapchain.WaitAndDestroy();
     surface.Destroy();
     command_pool.Destroy();
+    WaitForTextureUploads();
+    upload_command_pool.Destroy();
   }
 
   memory_allocator.reset();
@@ -1394,7 +1467,321 @@ void ReleaseImportedTexture(void* context) {
   vkFreeMemory(device, t->memory, nullptr);
   delete t;
 }
+struct UploadedTexture {
+  VkImage image;
+  skgpu::VulkanBackendMemory memory;
+  sk_sp<skgpu::VulkanMemoryAllocator> allocator;
+};
+void ReleaseUploadedTexture(void* context) {
+  auto* texture = static_cast<UploadedTexture*>(context);
+  vkDestroyImage(device, texture->image, nullptr);
+  texture->allocator->freeMemory(texture->memory);
+  delete texture;
+}
+struct DeviceImage {
+  VkImage image = VK_NULL_HANDLE;
+  uint32_t mip_levels = 1;
+};
 }  // namespace
+
+static bool ImportMemoryRange(uintptr_t start, VkDeviceSize size, ImportedBuffer& out) {
+  VkMemoryHostPointerPropertiesEXT host_properties = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+  if (vkGetMemoryHostPointerPropertiesEXT(device,
+                                          VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                                          (void*)start, &host_properties) != VK_SUCCESS) {
+    return false;
+  }
+  VkExternalMemoryBufferCreateInfo external_info = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+  };
+  VkBufferCreateInfo buffer_info = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+      .pNext = &external_info,
+      .size = size,
+      .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+  };
+  if (vkCreateBuffer(device, &buffer_info, nullptr, &out.buffer) != VK_SUCCESS) return false;
+  VkMemoryRequirements requirements;
+  vkGetBufferMemoryRequirements(device, out.buffer, &requirements);
+  uint32_t type_bits = requirements.memoryTypeBits & host_properties.memoryTypeBits;
+  if (requirements.size > size || type_bits == 0) return false;
+  VkImportMemoryHostPointerInfoEXT import_info = {
+      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+      .pHostPointer = (void*)start,
+  };
+  VkMemoryAllocateInfo allocate_info = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      .pNext = &import_info,
+      .allocationSize = size,
+      .memoryTypeIndex = (uint32_t)__builtin_ctz(type_bits),
+  };
+  return vkAllocateMemory(device, &allocate_info, nullptr, &out.memory) == VK_SUCCESS &&
+         vkBindBufferMemory(device, out.buffer, out.memory, 0) == VK_SUCCESS;
+}
+
+static sk_sp<SkImage> CreateAndWrapImage(graphite::Recorder* recorder, const TextureUpload& upload,
+                                         DeviceImage& out) {
+  VkFormat format;
+  switch (upload.color_type) {
+    case kR8_unorm_SkColorType:
+      format = VK_FORMAT_R8_UNORM;
+      break;
+    case kR16_unorm_SkColorType:
+      format = VK_FORMAT_R16_UNORM;
+      break;
+    case kRGB_888x_SkColorType:
+    case kRGBA_8888_SkColorType:
+      format = VK_FORMAT_R8G8B8A8_UNORM;
+      break;
+    case kBGRA_8888_SkColorType:
+      format = VK_FORMAT_B8G8R8A8_UNORM;
+      break;
+    default:
+      return nullptr;
+  }
+  bool mipmapped = false;
+  if (upload.mipmapped) {
+    constexpr VkFormatFeatureFlags kMipmapFeatures =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    VkFormatProperties format_properties;
+    vkGetPhysicalDeviceFormatProperties(physical_device, format, &format_properties);
+    mipmapped = (format_properties.optimalTilingFeatures & kMipmapFeatures) == kMipmapFeatures;
+  }
+  const uint32_t mip_levels =
+      mipmapped ? std::bit_width((unsigned)std::max(upload.width, upload.height)) : 1;
+  const VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  (mipmapped ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
+  VkImageCreateInfo image_info = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = format,
+      .extent = {(uint32_t)upload.width, (uint32_t)upload.height, 1},
+      .mipLevels = mip_levels,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = usage,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+  };
+  VkImage vk_image = VK_NULL_HANDLE;
+  if (vkCreateImage(device, &image_info, nullptr, &vk_image) != VK_SUCCESS) return nullptr;
+  skgpu::VulkanBackendMemory memory = 0;
+  if (memory_allocator->allocateImageMemory(
+          vk_image, skgpu::VulkanMemoryAllocator::kNone_AllocationPropertyFlag, &memory) !=
+      VK_SUCCESS) {
+    vkDestroyImage(device, vk_image, nullptr);
+    return nullptr;
+  }
+  auto* texture = new UploadedTexture{vk_image, memory, memory_allocator};
+  if (memory_allocator->bindImageMemory(vk_image, memory) != VK_SUCCESS) {
+    ReleaseUploadedTexture(texture);
+    return nullptr;
+  }
+  skgpu::VulkanAlloc alloc;
+  memory_allocator->getAllocInfo(memory, &alloc);
+  graphite::VulkanTextureInfo texture_info(
+      VK_SAMPLE_COUNT_1_BIT, mipmapped ? skgpu::Mipmapped::kYes : skgpu::Mipmapped::kNo, 0, format,
+      VK_IMAGE_TILING_OPTIMAL, usage, VK_SHARING_MODE_EXCLUSIVE, VK_IMAGE_ASPECT_COLOR_BIT,
+      skgpu::VulkanYcbcrConversionInfo());
+  auto backend_texture = graphite::BackendTextures::MakeVulkan(
+      {upload.width, upload.height}, texture_info, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      device.graphics_queue_index, vk_image, alloc);
+  sk_sp<SkImage> image = SkImages::WrapTexture(
+      recorder, backend_texture, upload.color_type, kOpaque_SkAlphaType, nullptr,
+      skgpu::Origin::kTopLeft,
+      mipmapped ? SkImages::GenerateMipmapsFromBase::kYes : SkImages::GenerateMipmapsFromBase::kNo,
+      ReleaseUploadedTexture, texture);
+  if (image) out = {.image = vk_image, .mip_levels = mip_levels};
+  return image;
+}
+
+bool UploadTexturesDirect(graphite::Recorder* recorder, Span<const char> bytes,
+                          Span<const TextureUpload> uploads, Span<sk_sp<SkImage>> out_images,
+                          Fn<void()> on_copy_done) {
+  if (!initialized || device == VK_NULL_HANDLE || recorder == nullptr) {
+    if (on_copy_done) on_copy_done();
+    return false;
+  }
+  assert(out_images.size() == uploads.size());
+
+  ReleaseFinishedTextureUploads();
+
+  PendingUpload pending = {.on_copy_done = std::move(on_copy_done)};
+  auto Abandon = [&] {
+    FinishPendingUpload(pending);
+    return false;
+  };
+
+  struct Copy {
+    int upload = 0;
+    const TextureUpload::Region* region = nullptr;
+    int range = 0;
+    VkBufferImageCopy buffer_image_copy = {};
+  };
+  std::vector<Copy> copies;
+  for (int i = 0; i < (int)uploads.size(); ++i) {
+    const TextureUpload& upload = uploads[i];
+    for (const TextureUpload::Region& region : upload.regions) {
+      assert(upload.width > 0 && upload.width <= recorder->maxTextureSize());
+      assert(upload.height > 0 && upload.height <= recorder->maxTextureSize());
+      assert(region.extent_w > 0 && region.extent_h > 0 && region.row_length >= region.extent_w);
+      assert(uint64_t(region.dst_x) + region.extent_w <= uint64_t(upload.width));
+      assert(uint64_t(region.dst_y) + region.extent_h <= uint64_t(upload.height));
+      assert(region.byte_offset <= bytes.size() &&
+             region.ByteCount(SkColorTypeBytesPerPixel(upload.color_type)) <=
+                 bytes.size() - region.byte_offset);
+      copies.push_back({.upload = i, .region = &region});
+    }
+  }
+  if (copies.empty() || !external_memory_host_available || min_host_pointer_alignment > 4096) {
+    return Abandon();
+  }
+
+  const uintptr_t alignment = min_host_pointer_alignment;
+  struct PageRange {
+    uintptr_t start = 0;
+    uintptr_t end = 0;
+  };
+  std::vector<PageRange> ranges;
+  std::ranges::sort(copies, {}, [](const Copy& copy) { return copy.region->byte_offset; });
+  for (Copy& copy : copies) {
+    const TextureUpload::Region& region = *copy.region;
+    const size_t texel_size = SkColorTypeBytesPerPixel(uploads[copy.upload].color_type);
+    const uintptr_t start = (uintptr_t)bytes.data() + region.byte_offset;
+    const uintptr_t start_page = start & ~(alignment - 1);
+    const uintptr_t end_page =
+        (start + region.ByteCount(texel_size) + alignment - 1) & ~(alignment - 1);
+    if (ranges.empty() || start_page > ranges.back().end) {
+      ranges.push_back({.start = start_page});
+    }
+    PageRange& range = ranges.back();
+    range.end = std::max(range.end, end_page);
+    const VkDeviceSize buffer_offset = start - range.start;
+    if (buffer_offset % texel_size != 0) return Abandon();
+    copy.range = ranges.size() - 1;
+    copy.buffer_image_copy = {
+        .bufferOffset = buffer_offset,
+        .bufferRowLength = region.row_length,
+        .bufferImageHeight = 0,
+        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                             .mipLevel = 0,
+                             .baseArrayLayer = 0,
+                             .layerCount = 1},
+        .imageOffset = {(int32_t)region.dst_x, (int32_t)region.dst_y, 0},
+        .imageExtent = {region.extent_w, region.extent_h, 1},
+    };
+  }
+
+  for (const PageRange& range : ranges) {
+    if (!ImportMemoryRange(range.start, range.end - range.start, pending.sources.emplace_back())) {
+      return Abandon();
+    }
+  }
+
+  {  // Command buffer and fence
+    const VkCommandBufferAllocateInfo command_buffer_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = upload_command_pool.vk_command_pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+    const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    const VkCommandBufferBeginInfo begin_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    if (vkAllocateCommandBuffers(device, &command_buffer_info, &pending.command_buffer) !=
+            VK_SUCCESS ||
+        vkCreateFence(device, &fence_info, nullptr, &pending.fence) != VK_SUCCESS ||
+        vkBeginCommandBuffer(pending.command_buffer, &begin_info) != VK_SUCCESS) {
+      return Abandon();
+    }
+  }
+
+  std::vector<DeviceImage> images(uploads.size());
+  for (int i = 0; i < (int)uploads.size(); ++i) {
+    if (uploads[i].regions.empty()) continue;
+    out_images[i] = CreateAndWrapImage(recorder, uploads[i], images[i]);
+    if (out_images[i]) pending.images.push_back(out_images[i]);
+  }
+  if (pending.images.empty()) return Abandon();
+
+  {  // Copy the bytes into the images
+    std::vector<VkImageMemoryBarrier2> barriers;
+    for (const DeviceImage& image : images) {
+      if (image.image == VK_NULL_HANDLE) continue;
+      barriers.push_back({
+          .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+          .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+          .srcAccessMask = VK_ACCESS_2_NONE,
+          .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+          .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+          .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+          .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .image = image.image,
+          .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                               .baseMipLevel = 0,
+                               .levelCount = image.mip_levels,
+                               .baseArrayLayer = 0,
+                               .layerCount = 1},
+      });
+    }
+    const VkDependencyInfo dependency = {
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = (uint32_t)barriers.size(),
+        .pImageMemoryBarriers = barriers.data(),
+    };
+    vkCmdPipelineBarrier2(pending.command_buffer, &dependency);
+    for (const Copy& copy : copies) {
+      VkImage target = images[copy.upload].image;
+      if (target == VK_NULL_HANDLE) continue;
+      vkCmdCopyBufferToImage(pending.command_buffer, pending.sources[copy.range].buffer, target,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy.buffer_image_copy);
+    }
+    for (VkImageMemoryBarrier2& barrier : barriers) {
+      barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+      barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+      barrier.dstAccessMask =
+          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+      barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    vkCmdPipelineBarrier2(pending.command_buffer, &dependency);
+    const VkCommandBufferSubmitInfo command_buffer_submit_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+        .commandBuffer = pending.command_buffer,
+    };
+    const VkSubmitInfo2 submit_info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+        .commandBufferInfoCount = 1,
+        .pCommandBufferInfos = &command_buffer_submit_info,
+    };
+    if (vkEndCommandBuffer(pending.command_buffer) != VK_SUCCESS ||
+        vkQueueSubmit2(device.graphics_queue, 1, &submit_info, pending.fence) != VK_SUCCESS) {
+      for (sk_sp<SkImage>& image : out_images) image = nullptr;
+      return Abandon();
+    }
+  }
+
+  pending_uploads.push_back(std::move(pending));
+  return true;
+}
+
+void WaitForTextureUploads() {
+  for (PendingUpload& upload : pending_uploads) {
+    vkWaitForFences(device, 1, &upload.fence, VK_TRUE, UINT64_MAX);
+    FinishPendingUpload(upload);
+  }
+  pending_uploads.clear();
+}
 
 #if defined(_WIN32)
 

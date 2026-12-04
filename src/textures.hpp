@@ -12,9 +12,15 @@
 
 #include <mutex>
 
+#include "fn.hpp"
 #include "math.hpp"
+#include "span.hpp"
 #include "time.hpp"
 #include "virtual_fs.hpp"
+
+namespace automat::vk {
+struct TextureUpload;
+}  // namespace automat::vk
 
 namespace automat {
 
@@ -127,6 +133,10 @@ struct AutomatImageProvider : public skgpu::graphite::ImageProvider {
 };
 
 extern sk_sp<AutomatImageProvider> image_provider;
+
+// Uploads byte regions via vk::UploadTexturesDirect, falling back to fault-safe Skia staging.
+bool UploadTextures(Span<const char> bytes, Span<const vk::TextureUpload> uploads,
+                    Span<sk_sp<SkImage>> out_images, Fn<void()> on_copy_done);
 
 namespace textures {
 

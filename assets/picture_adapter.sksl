@@ -1,0 +1,68 @@
+// kind=shader
+
+// SPDX-FileCopyrightText: Copyright 2026 Automat Authors
+// SPDX-License-Identifier: MIT
+
+// Warning: coded with a stochastic parrot
+
+uniform shader picture;
+uniform shader u_tex;
+uniform shader v_tex;
+uniform float4 rect;
+uniform float pixel;
+uniform float2 picture_size;
+uniform float3 window;
+uniform float3 u_window;
+uniform float3 v_window;
+uniform float texels_per_pixel;
+uniform float3 channel_texels;
+uniform float gray;
+uniform float yuv;
+uniform half4 paper_color;
+uniform half4 absent_color;
+
+half4 Absent(float2 p) {
+  float2 screen_pixel = floor(float2(p.x - rect.x, rect.y - p.y) / pixel);
+  return mod(screen_pixel.x, 4) == 0 && mod(screen_pixel.y, 4) == 0 ? paper_color
+                                                                    : absent_color;
+}
+
+bool Present(float2 index, float3 bounds) {
+  float columns = index.y < bounds.y - 1 ? bounds.x : bounds.z;
+  return index.y < bounds.y && index.x < columns;
+}
+
+half4 main(float2 p) {
+  float2 position = float2(p.x - rect.x, rect.y - p.y) / rect.zw * picture_size;
+  float2 index = floor(position);
+  if (index.x >= window.x) {
+    return paper_color;
+  }
+  if (!Present(index, window)) {
+    return Absent(p);
+  }
+  half3 rgb;
+  if (texels_per_pixel == 1) {
+    half4 texel = picture.eval(position);
+    rgb = gray > 0 ? texel.rrr : texel.rgb;
+  } else {
+    float x = index.x * texels_per_pixel + 0.5;
+    float y = index.y + 0.5;
+    rgb = half3(picture.eval(float2(x + channel_texels.x, y)).r,
+                picture.eval(float2(x + channel_texels.y, y)).r,
+                picture.eval(float2(x + channel_texels.z, y)).r);
+  }
+  if (yuv > 0) {
+    float2 chroma = position / 2;
+    float2 chroma_index = floor(chroma);
+    if (!Present(chroma_index, u_window) || !Present(chroma_index, v_window)) {
+      return Absent(p);
+    }
+    half u = u_tex.eval(chroma).r - 128.0 / 255;
+    half v = v_tex.eval(chroma).r - 128.0 / 255;
+    half luma = 1.1640625 * (rgb.r - 16.0 / 255);
+    rgb = saturate(half3(luma + 1.59765625 * v, luma - 0.390625 * u - 0.8125 * v,
+                         luma + 2.015625 * u));
+  }
+  return half4(rgb, 1);
+}

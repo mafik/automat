@@ -48,6 +48,14 @@ constexpr Size SampleSize(SamplesFormat::Kind kind) {
   return 0;
 }
 
+struct TextFormat {
+  enum class Encoding : uint8_t { UTF8, Latin1, UTF16LE, UTF16BE };
+
+  Encoding encoding = Encoding::UTF8;
+
+  bool operator==(const TextFormat&) const = default;
+};
+
 struct BufferHint {
   enum class Kind : uint8_t { Data, Code, Compressed, Pointers };
 

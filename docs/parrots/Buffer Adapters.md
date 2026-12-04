@@ -1,14 +1,14 @@
 # Buffer Adapters
 
-This document describes the Picture Adapter and the Samples Adapter, the toys that show the bytes of
-a Buffer as pictures and plots (the toys of the two adapters and the toy of the Buffer Slice), and
-the texture upload that the toys use: `UploadTextures` in src/textures.hpp and src/textures.cpp, and
-`vk::UploadTexturesDirect` in src/vk.hpp and src/vk.cpp. The objects and their toys are in
-src/library_buffer_adapters.hpp and src/library_buffer_adapters.cpp. The header exports only
-`library::BufferSlice`, `library::PictureAdapter` and `library::SamplesAdapter`; the toys, the
-constants, the colours and the helper functions are private to the .cpp file. The Buffer Slice
-object and the Primitive Adapter (src/library_primitive_adapter.hpp) are described in
-`docs/parrots/Buffer.md`.
+This document describes the Picture Adapter, the Samples Adapter and the Text Adapter, the toys that
+show the bytes of a Buffer as pictures, plots and text (the toys of the three adapters and the toy
+of the Buffer Slice), and the texture upload that the toys use: `UploadTextures` in src/textures.hpp
+and src/textures.cpp, and `vk::UploadTexturesDirect` in src/vk.hpp and src/vk.cpp. The objects and
+their toys are in src/library_buffer_adapters.hpp and src/library_buffer_adapters.cpp. The header
+exports only `library::BufferSlice`, `library::PictureAdapter`, `library::SamplesAdapter` and
+`library::TextAdapter`; the toys, the constants, the colours and the helper functions are private to
+the .cpp file. The Buffer Slice object and the Primitive Adapter (src/library_primitive_adapter.hpp)
+are described in `docs/parrots/Buffer.md`.
 
 ## What an adapter is
 
@@ -41,6 +41,11 @@ names `"int16"`, `"int32"`, `"int64"`, `"float32"` and `"float64"`, and as `"cha
 name, or a number of channels above 255, is reported on the adapter with `ReportError` and leaves
 the format unchanged.
 
+`TextAdapter` uses `TextFormat` (src/memory_formats.hpp), which holds the `encoding` of the text:
+`UTF8`, `Latin1`, `UTF16LE` or `UTF16BE`. The format is saved as `"encoding"` with one of the names
+`"utf8"`, `"latin1"`, `"utf16le"` and `"utf16be"`. An unknown name is reported on the adapter with
+`ReportError` and leaves the format unchanged.
+
 The adapters are registered with `HideInToolbar` (src/prototypes.cpp). They save their format under
 named keys; the buffer is saved as a link. Their argument uses the `Cable` style and stays visible
 while it is disconnected, so an adapter whose buffer was deleted keeps a connector that can be
@@ -62,22 +67,25 @@ the adapter (`docs/parrots/Object Ownership.md`):
 
 ## Upload in Tick, colours on the GPU in Draw
 
-The toys read the bytes in `Tick` and upload them unchanged as textures; `Draw` reads no memory of
-the provider. A texture holds bytes, not colours: a texel of a Buffer Slice is one byte value, the
-texels of a picture hold the channels of its pixel format, and a texel of a plot holds two or four
-bytes of a sample. `Draw` binds the textures to a runtime shader (assets/buffer_slice.sksl,
-assets/picture_adapter.sksl, assets/samples_adapter.sksl) that maps every screen pixel to the
-texels under it and computes its colour. Because the shader works per screen pixel, the
-picture is exact at every zoom without a new upload. A zoom, a move or a change of the holder only
-draws the toy again, so `Tick` does not depend on the size of the toy on the screen and the toys do
-not override `TransformUpdated`.
+The toys of the Buffer Slice, the Picture Adapter and the Samples Adapter read the bytes in `Tick`
+and upload them unchanged as textures; `Draw` reads no memory of the provider. The toy of a Text
+Adapter decodes the bytes into lines of text in `Tick` instead and draws the lines in `Draw` (see
+the section on the toy of a Text Adapter), so its `Draw` reads no memory of the provider either. A
+texture holds bytes, not colours: a texel of a Buffer Slice is one byte value, the texels of a
+picture hold the channels of its pixel format, and a texel of a plot holds two or four bytes of a
+sample. `Draw` binds the textures to a runtime shader (assets/buffer_slice.sksl,
+assets/picture_adapter.sksl, assets/samples_adapter.sksl) that maps every screen pixel to the texels
+under it and computes its colour. Because the shader works per screen pixel, the picture is exact at
+every zoom without a new upload. A zoom, a move or a change of the holder only draws the toy again,
+so `Tick` does not depend on the size of the toy on the screen and the toys do not override
+`TransformUpdated`.
 
 `Tick` holds the lock of a provider only while it takes the bytes: inside one `BufferGuard`
 (`docs/parrots/Buffer.md`) it takes the span of the bytes and a reference to the object of the
 buffer that holds the lock, and it ends the guard at once. `unlock` only notifies the provider of a
-modification, and an upload modifies nothing, so the plan, the checksum, `ScanChannelScales` and
-the upload read the bytes after the guard has ended. A provider such as the Assembler is therefore
-paused only while the bytes are taken, and the drawing never waits for the provider.
+modification, and an upload modifies nothing, so the plan, the checksum, `ScanChannelScales`, the
+upload and `DecodeText` read the bytes after the guard has ended. A provider such as the Assembler
+is therefore paused only while the bytes are taken, and the drawing never waits for the provider.
 
 ### The upload state of a toy
 
@@ -87,9 +95,9 @@ the checksum of the last complete upload, the poll interval, the monitor values 
 borders, and its functions implement the cadence of the uploads, the checksum, the call of the
 upload and the borders once, so they are the same for every adapter. Each toy implements `OnPoll`,
 `Tick`, `CoarseBounds`, `Shape` and `Draw` itself. It locks its object with the type of the object
-(`LockOwner<BufferSlice>`, `LockOwner<PictureAdapter>` or `LockOwner<SamplesAdapter>`), so it needs
-no cast, and it passes the parts that differ between the adapters to the functions of `upload` as
-arguments:
+(`LockOwner<BufferSlice>`, `LockOwner<PictureAdapter>`, `LockOwner<SamplesAdapter>` or
+`LockOwner<TextAdapter>`), so it needs no cast, and it passes the parts that differ between the
+adapters to the functions of `upload` as arguments:
 
 - `Poll` receives the toy and the link to the Buffer whose monitor tells when the shown bytes
   change: the `buffer` of an adapter or the `source` of a Buffer Slice. `OnPoll` calls it.
@@ -119,6 +127,13 @@ arguments:
   Adapter passes such a function, which calls `ScanChannelScales` to compute the scale of each
   channel (see the section on the scale of a channel). `Upload` computes the checksum, calls the
   function, uploads, and returns true only after a complete upload.
+- `BackOff` and `Commit` end a tick that read the bytes. `BackOff` ends a tick that faulted, found
+  no change or made an incomplete upload: it lengthens the wait before the next tick of a buffer
+  without a monitor. `Commit` ends a tick that changed what the toy shows: it sets the red border
+  when the parameters did not change, records the monitor of the object and schedules the next tick
+  of a buffer without a monitor for the next frame. `Upload` calls them, and the toy of a Text
+  Adapter, which uploads no texture, calls them itself after `DecodeText`, so its cadence and its
+  borders are those of the other toys.
 - `DrawBorder` draws the borders. The `Draw` of every toy calls it at the end.
 
 The new layout and the new textures lie on the stack of `Tick`: one texture for the toys of a
@@ -138,7 +153,7 @@ is nothing to show. The toy of a Samples Adapter fills the rectangle with paper 
 rectangle per channel and range over it.
 
 When the shown buffer is missing (a Picture Adapter whose buffer was deleted), `Tick` reads nothing,
-keeps the last textures and draws the gray border.
+keeps the last textures or lines and draws the gray border.
 
 ### Adding an adapter
 
@@ -149,7 +164,9 @@ code that uses it. A new adapter adds such a section: an object with an `Interfa
 a format and `contents`, a planner that fills the uploads and their regions, a toy that derives from
 `ObjectToy`, holds a `BufferUpload` and implements `OnPoll`, `Tick`, `CoarseBounds`, `Shape` and
 `Draw` with it, a function that adds to the layout the values computed from the bytes when the
-layout needs them, and a runtime shader in assets/.
+layout needs them, and a runtime shader in assets/. An adapter that shows no texture, such as the
+Text Adapter, has no planner and no shader: its `Tick` computes its layout from the bytes inside
+`ERROR_RECOVERY_TRY` and ends with `BufferUpload::BackOff` or `BufferUpload::Commit`.
 
 ### When to upload
 
@@ -171,6 +188,8 @@ The rule depends on whether the observed buffer has a monitor:
   current value of that monitor, because a new toy is ticked before it is polled for the first time
   and would otherwise upload twice.
 - There is no test of visibility: a toy is ticked whenever the renderer ticks it.
+- The toy of a Text Adapter decodes the bytes at the same moments as the other toys compute the
+  checksum, and compares the new layout with the current one instead of a checksum.
 
 An idle toy, one that nothing woke and whose border has faded, makes no `Tick` and no `Draw`.
 
@@ -527,19 +546,88 @@ inside a range and never joins two ranges.
 - The texture is sampled with nearest filtering, because a texel holds two or four bytes of a
   sample.
 
+## The toy of a Text Adapter
+
+The toy shows at most nine lines of text in a rectangle of 4 cm by 2.25 cm. It uploads no texture:
+`Tick` decodes the bytes into lines with `DecodeText`, and `Draw` draws the lines with a font. The
+size of the text is the smallest that is readable at zoom 1, so the toy holds few lines; a part of
+the bytes that the toy does not show is selected with a Buffer Slice, as for the other adapters.
+
+### Decoding
+
+`DecodeText` runs in `Tick` inside `ERROR_RECOVERY_TRY`, because it reads the memory of the
+provider. It returns a `TextLayout`: the number of ranges (0 for a buffer without bytes, otherwise 1
+or 3), the number of lines of each range and up to nine lines as UTF-8 strings. `NextCodePoint`
+reads one code point through `SkUTF::NextUTF8` or `SkUTF::NextUTF16` (with `std::byteswap` for
+`UTF16BE`, and a plain byte read for `Latin1`); a byte sequence that is not valid in the encoding,
+such as a UTF-8 continuation byte without its lead byte or an unpaired UTF-16 surrogate, advances
+by one code unit and yields one invalid code point. The lines are built from the code points:
+
+- A line ends at a line feed and at a zero. A carriage return is skipped. Empty lines are not kept,
+  so a run of zeros ends one line, and the null-terminated strings of a table in memory are shown
+  one per line.
+- A tab is two spaces. A control character and an invalid code point are a middle dot (U+00B7).
+- A line is wrapped when it reaches 36 columns (`kTextWrapColumns`). A tab takes two columns, and
+  every other code point one.
+- A line that holds only spaces, tabs, control characters and invalid code points is not kept, so
+  binary data without text gives no lines.
+
+Every string that the decoding writes is constructed before the first byte is read, because a fault
+runs the cleanup of the next call site (`docs/parrots/Error Recovery.md`), which can destroy an
+object whose construction lies between the fault and that call.
+
+### One range or three ranges
+
+`DecodeText` decodes from the first byte until it has nine lines or has read 4096 bytes
+(`kMaxRangeScanBytes`). When that reached the last byte, the layout has one range with these lines.
+Otherwise it has three ranges of at most three lines, as the Buffer Slice and the Samples Adapter
+show the start, the middle and the end of their bytes:
+
+- The start keeps the first three of the lines already decoded.
+- The middle starts at the middle of the bytes, rounded down to a whole code unit. It skips the rest
+  of the line there: up to the next line feed or zero within 256 bytes, or otherwise only the UTF-8
+  continuation bytes at that position. It decodes up to three lines from the bytes that lie less
+  than 4096 bytes after the middle.
+- The end starts 4096 bytes before the last byte, or at the first byte of a shorter buffer, skips
+  the rest of a line in the same way when it does not start at the first byte, and decodes up to
+  the last byte. It keeps the last three lines in a ring of three strings, so the last line of the
+  bytes is shown.
+
+A tick therefore reads at most 12 KiB of a buffer of any size.
+
+### Drawing
+
+`Draw` fills the rectangle with paper when the layout has no range, and with a light yellow ground
+otherwise. It draws the lines with Noto Sans at a cap height of 1.6 mm (`kTextLetterSize`), 6 to 7
+screen pixels at zoom 1 on a monitor of 96 to 110 pixels per inch, with baselines 2.1 mm apart
+(`kTextLinePitch`) and a left margin of 0.8 mm. One range is a block of nine line positions in the
+middle of the rectangle. Three ranges divide the height into three equal parts with a separator
+line of one screen pixel between them, in the colour of the separators of the Buffer Slice, and
+each part holds a block of three line positions in its middle. A block is centered by the height
+from the top of the capital letters of its first line to the descent of the font below its last
+line. The lines are
+drawn with `ui::Font::DrawText` and clipped to the rectangle, so a line wider than the toy is cut at
+its right side.
+
+The toy is 2.25 cm high (`kLongerSide * 9 / 16`) so that at zoom 1 at least one screen pixel of
+ground lies between the separators and the ascenders and descenders of three lines. Three lines
+with their ascenders and descenders are 6.44 mm high, so a toy 2 cm high would leave 0.11 mm, less
+than half a screen pixel, above and below them in each part.
+
 ## Borders
 
 The border is one screen pixel wide inside the rectangle, drawn over the content. It is gray while
 the buffer that holds the lock is not `writable` or nothing was locked. It is red after an upload
-that followed a change of the checksum without a change of the parameters, fading to transparent
-within 200 ms (`kWriteFadeSpeed`, through `animation::LinearApproach`). The red border thus marks a
-change of the uploaded bytes.
+that followed a change of the checksum, or after a change of the decoded lines of a Text Adapter,
+without a change of the parameters, fading to transparent within 200 ms (`kWriteFadeSpeed`, through
+`animation::LinearApproach`). The red border thus marks a change of the shown bytes.
 
 ## A toy without its object and a toy with another holder
 
 A toy does not depend on a Location or a board, so another toy can hold it as a child, scale it and
 forward `Poll` to it. A toy whose object is gone does not mark itself dead: `LockOwner` returns
-null, the toy reads nothing and keeps its last textures, so a holder can let it shrink away. A toy
+null, the toy reads nothing and keeps its last textures or lines, so a holder can let it shrink
+away. A toy
 that changes its holder keeps its textures and its layout, and its next `Draw` adapts the drawing to
 the new size on the screen.
 
@@ -585,8 +673,9 @@ for 192 KB and 0.92 ms for three ranges.
 - Rows that 8 MiB or the largest texture side leave out of a picture are drawn as absent, like rows
   past the end of the bytes, and columns that the largest texture side leaves out are drawn as
   paper, like columns beyond the row stride.
-- The red border appears only when the uploaded bytes change, so a write to bytes outside the three
-  ranges of a Buffer Slice or outside the window of a picture draws no red border.
+- The red border appears only when the uploaded bytes or the decoded lines change, so a write to
+  bytes outside the three ranges of a Buffer Slice, outside the window of a picture or outside the
+  lines of a Text Adapter draws no red border.
 - The texels after the last complete pixel of a partial last row are not initialized. The Buffer
   Slice samples its texture with nearest filtering and never shows them, but the linear filtering
   and the mipmaps of a zoomed-out picture can mix their values into the neighbouring pixels.
@@ -620,3 +709,13 @@ for 192 KB and 0.92 ms for three ranges.
   screen pixels when the height of the toy is not a whole number of screen pixels. Depending on the
   position of the toy, that rectangle then covers one row of screen pixels more or one row less than
   its rounded height, so its bottom row is drawn twice or is missing.
+- A wrapped line of 36 columns is fixed by code points rather than measured width, so wide
+  characters can extend past the right edge of the toy and get clipped by `clipRect`.
+- A text of nine lines followed by empty lines is shown as three ranges, because the first decoding
+  stops after the ninth line, before it reaches the last byte.
+- The middle and the end ranges start at the end of a line only when one lies within 256 bytes.
+  Otherwise they start inside a line, and a UTF-16 text can start with the second half of a
+  surrogate pair, which is shown as a middle dot.
+- `SkUTF::NextUTF8` does not reject overlong UTF-8 sequences or encoded UTF-16 surrogates.
+- `ui::Font::DrawText` shapes its text at every call, so the toy of a Text Adapter shapes up to nine
+  lines in every frame in which it is drawn, such as every frame of a zoom.

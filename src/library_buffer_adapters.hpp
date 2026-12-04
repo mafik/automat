@@ -106,4 +106,29 @@ struct SamplesAdapter : Object {
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 
+struct TextAdapter : Object {
+  DEF_INTERFACE(TextAdapter, InterfaceArgument<Buffer>, buffer, "Buffer")
+  static constexpr auto kStyle = Argument::Style::Cable;
+  static constexpr bool kVisibleWhenDisconnected = true;
+  static constexpr SkColor4f kTint = "#216778"_color4f;
+  DEF_END(buffer);
+
+  DEF_INTERFACE(TextAdapter, Container, contents, "Contents")
+  DEF_END(contents);
+
+  INTERFACES(buffer_tbl, contents_tbl);
+
+  mutable std::mutex mutex;
+  TextFormat format;
+
+  TextAdapter(Buffer, TextFormat);
+  StrView Name() const override { return "Text Adapter"; }
+  Ptr<Object> OnClone() const override;
+
+  void SerializeState(ObjectSerializer& writer) const override;
+  bool DeserializeKey(ObjectDeserializer& d, StrView key) override;
+
+  std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
+};
+
 }  // namespace automat::library

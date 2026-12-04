@@ -16,10 +16,12 @@
 #include <include/core/SkSamplingOptions.h>
 #include <include/core/SkShader.h>
 #include <include/effects/SkRuntimeEffect.h>
+#include <src/core/SkUTF.h>
 
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -28,6 +30,7 @@
 #include "deserializer.hpp"
 #include "embedded.hpp"
 #include "error_recovery.hpp"
+#include "font.hpp"
 #include "format.hpp"
 #include "global_resources.hpp"
 #include "log.hpp"
@@ -195,15 +198,28 @@ struct BufferUpload {
     return src;
   }
 
+  void BackOff(const Snapshot& src, time::Timer& timer, ui::Tock& tock) {
+    if (src.monitored) return;
+    poll_interval = std::clamp(2 * poll_interval, kShortestPollInterval, kLongestPollInterval);
+    tock.next_tick = std::min(tock.next_tick, timer.now + poll_interval);
+  }
+
+  void Commit(const Snapshot& src, ui::Tock& tock) {
+    if (has_upload && !src.parameters_changed) {
+      write_alpha = 1;
+      tock.drawing |= true;
+    }
+    has_upload = true;
+    uploaded_object_monitor = src.object_monitor;
+    tock.draw = true;
+    if (!src.monitored) {
+      poll_interval = 0ms;
+      tock.ing |= true;
+    }
+  }
+
   bool Upload(Snapshot& src, const TexturePlan& plan, Span<sk_sp<SkImage>> out_textures,
               time::Timer& timer, ui::Tock& tock, Fn<void()> prepare = {}) {
-    auto BackOff = [&] {
-      if (!src.monitored) {
-        poll_interval = std::clamp(2 * poll_interval, kShortestPollInterval, kLongestPollInterval);
-        tock.next_tick = std::min(tock.next_tick, timer.now + poll_interval);
-      }
-      return false;
-    };
     uint64_t sum = 0;
     bool unchanged = false;
     bool read = false;
@@ -214,24 +230,18 @@ struct BufferUpload {
       read = true;
     }
     ERROR_RECOVERY_CATCH(error) {}
-    if (!read || unchanged) return BackOff();
+    if (!read || unchanged) {
+      BackOff(src, timer, tock);
+      return false;
+    }
     Fn<void()> on_copy_done;
     if (src.owner) on_copy_done = [owner = std::move(src.owner)] {};
     if (!UploadTextures(plan.upload_bytes, plan.Uploads(), out_textures, std::move(on_copy_done))) {
-      return BackOff();
-    }
-    if (has_upload && !src.parameters_changed) {
-      write_alpha = 1;
-      tock.drawing |= true;
+      BackOff(src, timer, tock);
+      return false;
     }
     checksum = sum;
-    has_upload = true;
-    uploaded_object_monitor = src.object_monitor;
-    tock.draw = true;
-    if (!src.monitored) {
-      poll_interval = 0ms;
-      tock.ing |= true;
-    }
+    Commit(src, tock);
     return true;
   }
 
@@ -1234,6 +1244,262 @@ struct SamplesAdapterToy : ObjectToy {
 
 std::unique_ptr<ObjectToy> SamplesAdapter::MakeToy(ui::Widget* parent) {
   return std::make_unique<SamplesAdapterToy>(parent, *this);
+}
+
+constexpr StrView kEncodingNames[] = {"utf8", "latin1", "utf16le", "utf16be"};
+
+TextAdapter::TextAdapter(Buffer target, TextFormat format) : format(format) {
+  buffer->Connect(target);
+}
+
+Ptr<Object> TextAdapter::OnClone() const {
+  auto lock = std::lock_guard(mutex);
+  return MAKE_PTR(TextAdapter, buffer->FindInterface(), format);
+}
+
+void TextAdapter::SerializeState(ObjectSerializer& writer) const {
+  auto lock = std::lock_guard(mutex);
+  SerializeName(writer, "encoding", kEncodingNames, (int)format.encoding);
+}
+
+bool TextAdapter::DeserializeKey(ObjectDeserializer& d, StrView key) {
+  if (key != "encoding") return false;
+  Status status;
+  int index = DeserializeName(d, kEncodingNames, status);
+  if (index >= 0) {
+    auto lock = std::lock_guard(mutex);
+    format.encoding = (TextFormat::Encoding)index;
+  }
+  if (!OK(status)) ReportError(status.ToStr());
+  return true;
+}
+
+constexpr int kTextLinesPerRange = 3;
+constexpr int kTextLines = 3 * kTextLinesPerRange;
+
+struct TextLayout {
+  int ranges = 0;
+  int line_counts[3] = {};
+  Str lines[kTextLines];
+
+  bool operator==(const TextLayout&) const = default;
+};
+
+static int NextCodePoint(TextFormat::Encoding encoding, const U8*& p, const U8* end) {
+  using enum TextFormat::Encoding;
+  switch (encoding) {
+    case UTF8: {
+      const char* q = (const char*)p;
+      SkUnichar c = SkUTF::NextUTF8(&q, (const char*)end);
+      if (c < 0 || c > 0x10ffff) {
+        ++p;
+        return -1;
+      }
+      p = (const U8*)q;
+      return c;
+    }
+    case Latin1:
+      return *p++;
+    case UTF16LE:
+    case UTF16BE: {
+      uint16_t units[2];
+      int n = 0;
+      for (; n < 2 && end - p >= 2 * (n + 1); ++n) {
+        memcpy(&units[n], p + 2 * n, 2);
+        if (encoding == UTF16BE) units[n] = std::byteswap(units[n]);
+      }
+      const uint16_t* q = units;
+      SkUnichar c = SkUTF::NextUTF16(&q, units + n);
+      p += c < 0 ? 2 : 2 * (q - units);
+      return c;
+    }
+  }
+  return -1;
+}
+
+static TextLayout DecodeText(TextFormat format, Span<const char> bytes) {
+  using enum TextFormat::Encoding;
+  constexpr Size kMaxRangeScanBytes = 4096;
+  constexpr Size kMaxPartialLineBytes = 256;
+  constexpr int kTextWrapColumns = 36;
+  constexpr char kControlMark[] = "\xc2\xb7";
+  TextLayout layout;
+  if (bytes.empty()) return layout;
+  const TextFormat::Encoding encoding = format.encoding;
+  const Size unit = encoding == UTF16LE || encoding == UTF16BE ? 2 : 1;
+  const U8* begin = (const U8*)bytes.data();
+  const U8* end = begin + bytes.size();
+  Str line;
+  auto DecodeLines = [&](const U8*& p, const U8* scan_end, Span<Str> ring, int limit) {
+    int count = 0;
+    int columns = 0;
+    bool printable = false;
+    auto EndLine = [&] {
+      if (printable) std::swap(ring[count++ % ring.size()], line);
+      line.clear();
+      columns = 0;
+      printable = false;
+    };
+    while (count < limit && Size(scan_end - p) >= unit) {
+      const int code_point = NextCodePoint(encoding, p, scan_end);
+      if (code_point == '\n' || code_point == 0) {
+        EndLine();
+        continue;
+      }
+      if (code_point == '\r') continue;
+      if (code_point == '\t') {
+        line += "  ";
+        columns += 2;
+      } else if (code_point < 0x20 || (code_point >= 0x7f && code_point < 0xa0)) {
+        line += kControlMark;
+        ++columns;
+      } else {
+        char utf8[SkUTF::kMaxBytesInUTF8Sequence];
+        line.append(utf8, SkUTF::ToUTF8(code_point, utf8));
+        ++columns;
+        printable |= code_point != ' ';
+      }
+      if (columns >= kTextWrapColumns) EndLine();
+    }
+    if (count < limit) EndLine();
+    return count;
+  };
+  auto SkipPartialLine = [&](const U8* p) {
+    const U8* search_end = p + std::min<Size>(end - p, kMaxPartialLineBytes);
+    for (const U8* q = p; Size(search_end - q) >= unit;) {
+      const int code_point = NextCodePoint(encoding, q, search_end);
+      if (code_point == '\n' || code_point == 0) return q;
+    }
+    if (encoding == UTF8) {
+      while (p < end && (*p & 0xc0) == 0x80) ++p;
+    }
+    return p;
+  };
+  const U8* p = begin;
+  int count =
+      DecodeLines(p, begin + std::min(bytes.size(), kMaxRangeScanBytes), layout.lines, kTextLines);
+  if (Size(end - p) < unit) {
+    layout.ranges = 1;
+    layout.line_counts[0] = count;
+    return layout;
+  }
+  layout.ranges = 3;
+  layout.line_counts[0] = std::min(count, kTextLinesPerRange);
+  for (int i = kTextLinesPerRange; i < kTextLines; ++i) layout.lines[i].clear();
+  const Size middle = bytes.size() / 2 & ~(unit - 1);
+  p = SkipPartialLine(begin + middle);
+  layout.line_counts[1] =
+      DecodeLines(p, begin + std::min(bytes.size(), middle + kMaxRangeScanBytes),
+                  {layout.lines + kTextLinesPerRange, kTextLinesPerRange}, kTextLinesPerRange);
+  const Size tail =
+      (bytes.size() > kMaxRangeScanBytes ? bytes.size() - kMaxRangeScanBytes : 0) & ~(unit - 1);
+  p = tail > 0 ? SkipPartialLine(begin + tail) : begin;
+  Span<Str> end_lines(layout.lines + 2 * kTextLinesPerRange, kTextLinesPerRange);
+  count = DecodeLines(p, end, end_lines, INT_MAX);
+  layout.line_counts[2] = std::min(count, kTextLinesPerRange);
+  if (count > kTextLinesPerRange) {
+    std::rotate(end_lines.begin(), end_lines.begin() + count % kTextLinesPerRange, end_lines.end());
+  }
+  return layout;
+}
+
+constexpr float kTextLetterSize = 1.6_mm;
+constexpr float kTextLinePitch = 2.1_mm;
+constexpr Rect kTextRect = Rect::MakeCenterZero(kLongerSide, kLongerSide * 9 / 16);
+
+static ui::Font& TextFont() {
+  static auto font = ui::Font::MakeV2(ui::Font::GetNotoSans(), kTextLetterSize);
+  return *font;
+}
+
+struct TextAdapterToy : ObjectToy {
+  BufferUpload upload;
+  TextLayout layout;
+
+  TextAdapterToy(ui::Widget* parent, TextAdapter& adapter) : ObjectToy(parent, adapter) {
+    observed_monitor = adapter.monitor.load(std::memory_order_relaxed);
+  }
+
+  void OnPoll(time::Timer& timer) override {
+    if (auto adapter = LockOwner<TextAdapter>()) {
+      upload.Poll(*this, adapter->buffer.target, timer);
+    }
+  }
+
+  Tock Tick(time::Timer& timer) override {
+    Tock tock;
+    upload.TickFade(timer, tock);
+    auto adapter = LockOwner<TextAdapter>();
+    if (!adapter) return tock;
+    auto src = upload.Acquire(adapter->buffer.target, adapter->buffer->FindInterface(),
+                              observed_monitor, tock);
+    if (!src) return tock;
+    TextFormat format;
+    {
+      auto lock = std::lock_guard(adapter->mutex);
+      format = adapter->format;
+    }
+    TextLayout next;
+    bool read = false;
+    ERROR_RECOVERY_TRY {
+      next = DecodeText(format, src.bytes);
+      read = true;
+    }
+    ERROR_RECOVERY_CATCH(error) {}
+    if (!read || (upload.has_upload && !src.parameters_changed && next == layout)) {
+      upload.BackOff(src, timer, tock);
+    } else {
+      layout = std::move(next);
+      upload.Commit(src, tock);
+    }
+    return tock;
+  }
+
+  RRect CoarseBounds() const override { return RRect::MakeSimple(kTextRect, 0); }
+  SkPath Shape() const override { return SkPath::Rect(kTextRect); }
+
+  void Draw(SkCanvas& canvas) const override {
+    Rect rect = kTextRect;
+    float pixel = 1 / canvas.getLocalToDeviceAs3x3().getMaxScale();
+    if (layout.ranges == 0) {
+      canvas.drawRect(rect, SkPaint(kPaperColor));
+    } else {
+      constexpr SkColor4f kTextGroundColor = "#f8e7a5"_color4f;
+      constexpr SkColor kTextInkColor = "#1e1c26"_color;
+      constexpr float kTextMargin = 0.8_mm;
+      canvas.drawRect(rect, SkPaint(kTextGroundColor));
+      ui::Font& font = TextFont();
+      SkPaint ink;
+      ink.setColor(kTextInkColor);
+      const int lines_per_range = layout.ranges == 1 ? kTextLines : kTextLinesPerRange;
+      const float range_height = rect.Height() / layout.ranges;
+      const float block_height =
+          (lines_per_range - 1) * kTextLinePitch + kTextLetterSize + font.descent;
+      canvas.save();
+      canvas.clipRect(rect);
+      for (int range = 0; range < layout.ranges; ++range) {
+        const float first_baseline =
+            rect.top - range * range_height - (range_height - block_height) / 2 - kTextLetterSize;
+        for (int i = 0; i < layout.line_counts[range]; ++i) {
+          canvas.save();
+          canvas.translate(rect.left + kTextMargin, first_baseline - i * kTextLinePitch);
+          font.DrawText(canvas, layout.lines[range * lines_per_range + i], ink);
+          canvas.restore();
+        }
+      }
+      for (int range = 1; range < layout.ranges; ++range) {
+        const float y = rect.top - range * range_height;
+        canvas.drawRect(Rect(rect.left, y - pixel / 2, rect.right, y + pixel / 2),
+                        SkPaint(kSeparatorColor));
+      }
+      canvas.restore();
+    }
+    upload.DrawBorder(canvas, rect, pixel);
+  }
+};
+
+std::unique_ptr<ObjectToy> TextAdapter::MakeToy(ui::Widget* parent) {
+  return std::make_unique<TextAdapterToy>(parent, *this);
 }
 
 }  // namespace automat::library

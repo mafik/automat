@@ -1,0 +1,207 @@
+// kind=shader
+
+// SPDX-FileCopyrightText: Copyright 2026 Automat Authors
+// SPDX-License-Identifier: MIT
+
+// Warning: coded with a stochastic parrot
+
+uniform shader bytes;
+uniform float4 rect;
+uniform float pixel;
+uniform float kind;
+uniform float frame_texels;
+uniform float frames_per_row;
+uniform float byte_shift;
+uniform float channel_texel;
+uniform float first_row;
+uniform float frame_count;
+uniform float limit_exp;
+uniform half4 paper_color;
+uniform half4 absent_color;
+uniform half4 plot_ground_color;
+uniform half4 zero_line_color;
+uniform half4 plot_lowest_color;
+uniform half4 plot_below_zero_color;
+uniform half4 plot_above_zero_color;
+uniform half4 plot_highest_color;
+uniform half4 beyond_range_color;
+
+float4 Texel(float x, float y) {
+  return floor(bytes.eval(float2(x, y) + 0.5) * 255 + 0.5);
+}
+
+float4 ShiftedTexel(float x, float y) {
+  float4 a = Texel(x, y);
+  if (byte_shift == 0) {
+    return a;
+  }
+  float row_texels = frames_per_row * frame_texels;
+  float nx = x + 1 < row_texels ? x + 1 : 0;
+  float ny = x + 1 < row_texels ? y : y + 1;
+  float4 b = Texel(nx, ny);
+  if (kind == 0) {
+    return float4(a.g, b.r, 0, 0);
+  }
+  if (byte_shift == 1) {
+    return float4(a.g, a.b, a.a, b.r);
+  }
+  if (byte_shift == 2) {
+    return float4(a.b, a.a, b.r, b.g);
+  }
+  return float4(a.a, b.r, b.g, b.b);
+}
+
+float2 Int16(float x, float y) {
+  float4 t = ShiftedTexel(x, y);
+  float word = t.r + 256 * t.g;
+  if (t.g >= 128) {
+    word -= 65536;
+  }
+  return float2(word * exp2(-limit_exp), 1);
+}
+
+float2 Int32(float x, float y) {
+  float4 t = ShiftedTexel(x, y);
+  bool negative = t.a >= 128;
+  float lo = t.r + 256 * t.g;
+  float hi = t.b + 256 * t.a;
+  if (negative) {
+    lo = 65536 - lo;
+    hi = 65535 - hi;
+  }
+  float sample = (hi + lo / 65536) * exp2(16 - limit_exp);
+  return float2(negative ? -sample : sample, 1);
+}
+
+float2 Int64(float x, float y) {
+  float4 lo_t = ShiftedTexel(x, y);
+  float4 hi_t = ShiftedTexel(x + 1, y);
+  bool negative = hi_t.a >= 128;
+  float w0 = lo_t.r + 256 * lo_t.g;
+  float w1 = lo_t.b + 256 * lo_t.a;
+  float w2 = hi_t.r + 256 * hi_t.g;
+  float w3 = hi_t.b + 256 * hi_t.a;
+  if (negative) {
+    w0 = 65536 - w0;
+    w1 = 65535 - w1;
+    w2 = 65535 - w2;
+    w3 = 65535 - w3;
+  }
+  float sample = (((w0 / 65536 + w1) / 65536 + w2) / 65536 + w3) * exp2(48 - limit_exp);
+  return float2(negative ? -sample : sample, 1);
+}
+
+float2 Float32(float x, float y) {
+  float4 t = ShiftedTexel(x, y);
+  float sign = t.a >= 128 ? -1.0 : 1.0;
+  float exponent = mod(t.a, 128) * 2 + floor(t.b / 128);
+  float fraction = mod(t.b, 128) * 65536 + t.g * 256 + t.r;
+  if (exponent == 255) {
+    return fraction == 0 ? float2(2 * sign, 1) : float2(0);
+  }
+  float significand = (exponent == 0 ? 0.0 : 1.0) + fraction * exp2(-23);
+  float power = min(max(exponent, 1) - 127 - limit_exp, 30);
+  return float2(sign * significand * exp2(power), 1);
+}
+
+float2 Float64(float x, float y) {
+  float4 hi_t = ShiftedTexel(x + 1, y);
+  float sign = hi_t.a >= 128 ? -1.0 : 1.0;
+  float exponent = mod(hi_t.a, 128) * 16 + floor(hi_t.b / 16);
+  float high = mod(hi_t.b, 16) * 65536 + hi_t.g * 256 + hi_t.r;
+  if (exponent == 2047) {
+    if (high != 0) {
+      return float2(0);
+    }
+    float4 lo_t = ShiftedTexel(x, y);
+    return lo_t == float4(0) ? float2(2 * sign, 1) : float2(0);
+  }
+  float power = min(max(exponent, 1) - 1023 - limit_exp, 60);
+  if (exponent == 0 && power > -30) {
+    float4 lo_t = ShiftedTexel(x, y);
+    float low = lo_t.a * 16777216 + lo_t.b * 65536 + lo_t.g * 256 + lo_t.r;
+    return float2(sign * (high * exp2(power - 20) + low * exp2(power - 52)), 1);
+  }
+  float significand = (exponent == 0 ? 0.0 : 1.0) + high * exp2(-20);
+  return float2(sign * significand * exp2(power), 1);
+}
+
+float2 Normalized(float frame) {
+  float local_y = floor(frame / frames_per_row);
+  float x = (frame - local_y * frames_per_row) * frame_texels + channel_texel;
+  float y = first_row + local_y;
+  if (kind == 0) {
+    return Int16(x, y);
+  }
+  if (kind == 1) {
+    return Int32(x, y);
+  }
+  if (kind == 2) {
+    return Int64(x, y);
+  }
+  if (kind == 3) {
+    return Float32(x, y);
+  }
+  return Float64(x, y);
+}
+
+float RowOf(float sample, float height) {
+  return clamp(floor((1 - sample) / 2 * (height - 1) + 0.5), 0, height - 1);
+}
+
+half4 Absent(float2 p) {
+  float2 screen_pixel = floor(float2(p.x - rect.x, rect.y - p.y) / pixel);
+  return mod(screen_pixel.x, 4) == 0 && mod(screen_pixel.y, 4) == 0 ? paper_color
+                                                                    : absent_color;
+}
+
+half4 main(float2 p) {
+  float width = rect.z / pixel;
+  float height = max(floor(rect.w / pixel + 0.5), 1.0);
+  float column = floor((p.x - rect.x) / pixel);
+  float row = clamp(floor((rect.y - p.y) / pixel), 0.0, height - 1.0);
+  float per_column = frame_count / width;
+  float begin = floor((column + 0.5) * per_column);
+  float end = begin + 1;
+  float boundary = floor((column - 0.5) * per_column);
+  if (per_column >= 1) {
+    begin = floor(column * per_column);
+    end = floor((column + 1) * per_column);
+    boundary = begin - 1;
+  }
+  begin = min(begin, frame_count - 1);
+  float count = max(min(end, frame_count) - begin, 1);
+  float step = count > 16 ? (count - 1) / 15 : 1.0;
+  float lowest = 1e30;
+  float highest = -1e30;
+  for (int j = 0; j < 16; ++j) {
+    if (float(j) < count) {
+      float2 sample = Normalized(begin + floor(float(j) * step + 0.5));
+      if (sample.y > 0) {
+        lowest = min(lowest, sample.x);
+        highest = max(highest, sample.x);
+      }
+    }
+  }
+  if (lowest > highest) {
+    return Absent(p);
+  }
+  bool above = highest > 1;
+  bool below = lowest < -1;
+  if (boundary >= 0 && boundary < begin) {
+    float2 sample = Normalized(boundary);
+    if (sample.y > 0) {
+      lowest = min(lowest, sample.x);
+      highest = max(highest, sample.x);
+    }
+  }
+  if ((above && row == 0) || (below && row == height - 1)) {
+    return beyond_range_color;
+  }
+  if (row >= RowOf(highest, height) && row <= RowOf(lowest, height)) {
+    half u = height > 1 ? half(1 - row / (height - 1)) : 0.5;
+    return u < 0.5 ? mix(plot_lowest_color, plot_below_zero_color, u * 2)
+                   : mix(plot_above_zero_color, plot_highest_color, (u - 0.5) * 2);
+  }
+  return row == RowOf(0, height) ? zero_line_color : plot_ground_color;
+}

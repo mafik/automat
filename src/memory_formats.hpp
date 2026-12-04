@@ -6,6 +6,8 @@
 
 #include <cstdint>
 
+#include "int.hpp"
+
 namespace automat {
 
 struct PictureFormat {
@@ -21,6 +23,30 @@ struct PictureFormat {
 
   bool operator==(const PictureFormat&) const = default;
 };
+
+struct SamplesFormat {
+  enum class Kind : uint8_t { Int16, Int32, Int64, Float32, Float64 };
+
+  Kind kind = Kind::Float32;
+  uint8_t channels = 1;
+
+  bool operator==(const SamplesFormat&) const = default;
+};
+
+constexpr Size SampleSize(SamplesFormat::Kind kind) {
+  using enum SamplesFormat::Kind;
+  switch (kind) {
+    case Int16:
+      return 2;
+    case Int32:
+    case Float32:
+      return 4;
+    case Int64:
+    case Float64:
+      return 8;
+  }
+  return 0;
+}
 
 struct BufferHint {
   enum class Kind : uint8_t { Data, Code, Compressed, Pointers };

@@ -1530,6 +1530,9 @@ static sk_sp<SkImage> CreateAndWrapImage(graphite::Recorder* recorder, const Tex
     case kR8_unorm_SkColorType:
       format = VK_FORMAT_R8_UNORM;
       break;
+    case kR8G8_unorm_SkColorType:
+      format = VK_FORMAT_R8G8_UNORM;
+      break;
     case kR16_unorm_SkColorType:
       format = VK_FORMAT_R16_UNORM;
       break;
@@ -1592,7 +1595,7 @@ static sk_sp<SkImage> CreateAndWrapImage(graphite::Recorder* recorder, const Tex
       {upload.width, upload.height}, texture_info, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       device.graphics_queue_index, vk_image, alloc);
   sk_sp<SkImage> image = SkImages::WrapTexture(
-      recorder, backend_texture, upload.color_type, kOpaque_SkAlphaType, nullptr,
+      recorder, backend_texture, upload.color_type, upload.alpha_type, nullptr,
       skgpu::Origin::kTopLeft,
       mipmapped ? SkImages::GenerateMipmapsFromBase::kYes : SkImages::GenerateMipmapsFromBase::kNo,
       ReleaseUploadedTexture, texture);

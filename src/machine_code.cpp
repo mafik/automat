@@ -4,7 +4,6 @@
 
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/lib/Target/X86/X86Subtarget.h>
-#include <sys/ucontext.h>
 
 #include <automat/x86.hpp>
 #include <condition_variable>

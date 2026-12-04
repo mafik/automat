@@ -263,7 +263,7 @@ bool UploadTextures(Span<const char> bytes, Span<const vk::TextureUpload> upload
     SkColorType raster_type =
         upload.color_type == kRGB_888x_SkColorType ? kRGBA_8888_SkColorType : upload.color_type;
     sk_sp<SkImage> raster = SkImages::RasterFromData(
-        SkImageInfo::Make(upload.width, upload.height, raster_type, kOpaque_SkAlphaType),
+        SkImageInfo::Make(upload.width, upload.height, raster_type, upload.alpha_type),
         std::move(pixels), row_bytes);
     auto lock = std::lock_guard(image_provider->mutex);
     image_provider->has_uploads = true;

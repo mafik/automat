@@ -35,9 +35,10 @@ implementer has one.
 - `unlock(written)` is called on the buffer that `lock` returned, never on a provider that passed
   its lock on. `written` tells the buffer whether the caller may have changed the bytes, so that it
   does the work that follows a change (waking toys, encoding machine code) only after a write. The
-  entry is null for a provider without such work, and the guard then calls nothing. A null entry
-  also tells the toys of the adapters that the bytes stay readable after the guard while the object
-  of the buffer lives, so their texture uploads do not wait for the GPU
+  entry is null for a provider without such work, and the guard then calls nothing. Because
+  `unlock` only reports a possible change, the toys of the adapters, which change nothing, end
+  their guard right after they have taken the bytes and read the bytes afterwards, while writers
+  may change them, with a reference to the object of the buffer
   (`docs/parrots/Buffer Adapters.md`).
 - `writable` is false for a provider whose bytes must not be written. The default is true. Code
   that writes tests it on the buffer that holds the lock (`guard.buffer`).
@@ -322,8 +323,8 @@ Buffer Slice. The Cropped MemMeld selects by addresses of the target instead.
 #### The toy of a Buffer Slice
 
 The toy shows the selected bytes without text in a square with sides of 4 cm, and the cable of
-`source` starts at its left side. It derives from `BufferAdapterToy`, the base toy of the adapters,
-so its polling, its upload, its cadence and its borders are those of the toy of the Picture Adapter
+`source` starts at its left side. It holds a `BufferUpload`, as the toys of the adapters do, so its
+polling, its upload, its cadence and its borders are those of the toy of the Picture Adapter
 (`docs/parrots/Buffer Adapters.md`):
 
 - It locks the Buffer of the slice itself, so it shows the bytes that `lock` returns to every other
@@ -334,8 +335,8 @@ so its polling, its upload, its cadence and its borders are those of the toy of 
   every tick, with a wait that grows from 20 ms to 1 s while nothing changes.
 - The bytes are uploaded unchanged as one `R8_UNORM` texture of rows of bytes, as a byte map when
   `period` is 0 and as a table of records when `period` is above 0. A slice with more rows than one
-  texture of 8 MiB holds is shown as three bands: its start, its middle and its end. The shader in
-  assets/buffer_slice.sksl gives every byte value the colour of the palette of its kind.
+  texture of 8 MiB holds is shown as three ranges of rows: its start, its middle and its end. The
+  shader in assets/buffer_slice.sksl gives every byte value the colour of the palette of its kind.
 
 ## Memory of another process
 
@@ -350,8 +351,8 @@ The bytes of a MemMeld are the local mirror. Every reader of them must handle th
   resident, so a page beyond the end of such a file is not detected.
 - The target can unmap or truncate memory between a test of residency and the read, so a read can
   still fault. A reader must catch the fault with `ERROR_RECOVERY_TRY`
-  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. The toys of a Picture Adapter
-  and of a Buffer Slice compute the checksum of their bytes inside `ERROR_RECOVERY_TRY` and keep
+  (`docs/parrots/Error Recovery.md`) and treat the bytes as absent. The toys of the adapters and
+  of a Buffer Slice compute the checksum of their bytes inside `ERROR_RECOVERY_TRY` and keep
   their last textures after a fault; the copy of the GPU that follows reads the same pages without
   that protection (`docs/parrots/Buffer Adapters.md`).
 
@@ -452,7 +453,7 @@ same bytes can show them differently, and the interface carries no state of any 
   Adapter, a Buffer Slice or a Primitive Adapter over a MemMeld or over a Cropped MemMeld whose
   bytes are the whole local view, reads pages that are not resident, with the effects described in
   "Memory of another process".
-- The toy of a Buffer Slice with more rows than one texture of 8 MiB holds shows three bands of
+- The toy of a Buffer Slice with more rows than one texture of 8 MiB holds shows three ranges of
   them, and a table with records longer than the largest texture side shows the first bytes of each
   record. A write to a byte that is not uploaded changes no texel and draws no red border.
 - `find_lower_bound` of a MemMeld asks `mincore` about every page between the address and the next

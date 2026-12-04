@@ -4,6 +4,7 @@
 
 // Vulkan interface.
 
+#include <include/core/SkAlphaType.h>
 #include <include/core/SkCanvas.h>
 #include <include/core/SkColorType.h>
 #include <include/core/SkRefCnt.h>
@@ -57,6 +58,7 @@ struct TextureUpload {
   };
 
   SkColorType color_type = kR8_unorm_SkColorType;
+  SkAlphaType alpha_type = kOpaque_SkAlphaType;
   int width = 0;
   int height = 0;
   bool mipmapped = false;

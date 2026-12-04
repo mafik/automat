@@ -37,7 +37,6 @@
 #include "time.hpp"
 #include "toy.hpp"
 #include "units.hpp"
-#include "vec.hpp"
 #include "vk.hpp"
 
 namespace automat::library {
@@ -61,8 +60,11 @@ static int DeserializeName(ObjectDeserializer& d, Span<const StrView> names, Sta
 constexpr size_t kMaxUploadBytes = 8 * 1024 * 1024;
 constexpr float kLongerSide = 4_cm;
 constexpr SkColor4f kPaperColor = "#f2efe7"_color4f;
+constexpr SkColor4f kAbsentColor = "#bab5ac"_color4f;
+constexpr SkColor4f kSeparatorColor = "#b0aca3"_color4f;
 
 struct TexturePlan {
+  Span<const char> upload_bytes;
   vk::TextureUpload uploads[3];
   vk::TextureUpload::Region regions[6];
   int upload_count = 0;
@@ -71,8 +73,9 @@ struct TexturePlan {
   Span<const vk::TextureUpload> Uploads() const { return {uploads, size_t(upload_count)}; }
 };
 
-static uint64_t Checksum(Span<const char> bytes, const TexturePlan& plan) {
+static uint64_t Checksum(const TexturePlan& plan) {
   constexpr uint64_t kMultiplier = 0x9e3779b97f4a7c15;
+  Span<const char> bytes = plan.upload_bytes;
   uint64_t lanes[4] = {bytes.size(), uint64_t(plan.upload_count), uint64_t(plan.region_count), 0};
   auto Mix = [&lanes](int lane, uint64_t word) {
     lanes[lane] = std::rotl((lanes[lane] ^ word) * kMultiplier, 29);
@@ -122,7 +125,11 @@ constexpr float kWriteFadeSpeed = 1 / time::ToSeconds(time::Duration(200ms));
 constexpr time::Duration kShortestPollInterval = 20ms;
 constexpr time::Duration kLongestPollInterval = 1s;
 
-struct BufferAdapterToy : ObjectToy {
+static uint64_t MaxTextureSize() {
+  return vk::graphite_context ? vk::graphite_context->maxTextureSize() : 0;
+}
+
+struct BufferUpload {
   uint64_t checksum = 0;
   bool has_upload = false;
   bool buffer_changed = true;
@@ -132,114 +139,105 @@ struct BufferAdapterToy : ObjectToy {
   uint32_t uploaded_object_monitor = 0;
   time::Duration poll_interval = 0ms;
 
-  BufferAdapterToy(ui::Widget* parent, Object& object) : ObjectToy(parent, object) {
-    observed_monitor = object.monitor.load(std::memory_order_relaxed);
-  }
+  struct Snapshot {
+    Span<const char> bytes;
+    Ptr<Object> owner;
+    uint32_t object_monitor = 0;
+    bool monitored = false;
+    bool parameters_changed = false;
+    bool ready = false;
+    explicit operator bool() const { return ready; }
+  };
 
-  virtual const Linked<Buffer>& SourceLink(Object&) const = 0;
-  virtual Locked<Buffer> ShownBuffer(Object&) const = 0;
-  virtual void PlanTextures(Object&, Size byte_count, TexturePlan&) = 0;
-  virtual void ShowPlannedTextures(Span<sk_sp<SkImage>> textures) = 0;
-  virtual Rect ContentRect() const = 0;
-  virtual sk_sp<SkShader> MakeShader(Rect rect, float pixel) const = 0;
-
-  void OnPoll(time::Timer& timer) override {
-    auto object = LockOwner<Object>();
-    if (!object) return;
-    auto source = dyn_cast_if_present<Buffer>(SourceLink(*object).Unsafe());
+  void Poll(ui::Widget& toy, const Linked<Buffer>& source_link, time::Timer& timer) {
+    auto source = dyn_cast_if_present<Buffer>(source_link.Unsafe());
     if (!source) return;
     if (source.table->monitor) {
       if (!source.PollChanged(observed_buffer_monitor)) return;
       buffer_changed = true;
-      WakeAnimationAt(timer.now);
-    } else if (next_tick == time::SteadyPoint::max()) {
-      WakeAnimationAt(timer.now);
+      toy.WakeAnimationAt(timer.now);
+    } else if (toy.next_tick == time::SteadyPoint::max()) {
+      toy.WakeAnimationAt(timer.now);
     }
   }
 
-  Tock Tick(time::Timer& timer) override {
-    Tock tock;
+  void TickFade(time::Timer& timer, ui::Tock& tock) {
     tock.drawing |= animation::LinearApproach(0, timer.d, kWriteFadeSpeed, write_alpha);
-    auto object = LockOwner<Object>();
-    if (!object) return tock;
-    auto source = dyn_cast_if_present<Buffer>(SourceLink(*object).Unsafe());
-    const bool monitored = source && source.table->monitor;
-    const bool parameters_changed = observed_monitor != uploaded_object_monitor;
-    if (monitored && !buffer_changed && has_upload && !parameters_changed) return tock;
-    Locked<Buffer> shown = ShownBuffer(*object);
+  }
+
+  Snapshot Acquire(const Linked<Buffer>& source_link, Locked<Buffer> shown, uint32_t object_monitor,
+                   ui::Tock& tock) {
+    Snapshot src;
+    src.object_monitor = object_monitor;
+    auto source = dyn_cast_if_present<Buffer>(source_link.Unsafe());
+    src.monitored = source && source.table->monitor;
+    src.parameters_changed = object_monitor != uploaded_object_monitor;
+    if (src.monitored && !buffer_changed && has_upload && !src.parameters_changed) return src;
     if (!shown) {
       if (writable) {
         writable = false;
         tock.draw = true;
       }
-      return tock;
+      return src;
     }
-    BufferGuard guard(shown);
+    {
+      BufferGuard guard(shown);
+      src.bytes = guard.bytes;
+      if (guard.buffer) src.owner = guard.buffer.object_ptr->AcquirePtr();
+      if (bool guard_writable = guard.buffer && guard.buffer.table->writable;
+          guard_writable != writable) {
+        writable = guard_writable;
+        tock.draw = true;
+      }
+    }
     buffer_changed = false;
-    if (bool guard_writable = guard.buffer && guard.buffer.table->writable;
-        guard_writable != writable) {
-      writable = guard_writable;
-      tock.draw = true;
-    }
+    src.ready = true;
+    return src;
+  }
+
+  bool Upload(Snapshot& src, const TexturePlan& plan, Span<sk_sp<SkImage>> out_textures,
+              time::Timer& timer, ui::Tock& tock, Fn<void()> prepare = {}) {
     auto BackOff = [&] {
-      if (!monitored) {
+      if (!src.monitored) {
         poll_interval = std::clamp(2 * poll_interval, kShortestPollInterval, kLongestPollInterval);
         tock.next_tick = std::min(tock.next_tick, timer.now + poll_interval);
       }
-      return tock;
+      return false;
     };
-    TexturePlan plan;
-    PlanTextures(*object, guard.bytes.size(), plan);
     uint64_t sum = 0;
+    bool unchanged = false;
     bool read = false;
     ERROR_RECOVERY_TRY {
-      sum = Checksum(guard.bytes, plan);
+      sum = Checksum(plan);
+      unchanged = sum == checksum && has_upload && !src.parameters_changed;
+      if (!unchanged && prepare) prepare();
       read = true;
     }
     ERROR_RECOVERY_CATCH(error) {}
-    if (!read || (sum == checksum && has_upload && !parameters_changed)) return BackOff();
+    if (!read || unchanged) return BackOff();
     Fn<void()> on_copy_done;
-    if (guard.buffer && guard.buffer.table->unlock == nullptr) {
-      on_copy_done = [buffer_object = guard.buffer.object_ptr->AcquirePtr()] {};
-    }
-    Vec<sk_sp<SkImage>> textures(plan.upload_count);
-    if (!UploadTextures(guard.bytes, plan.Uploads(), textures, std::move(on_copy_done))) {
+    if (src.owner) on_copy_done = [owner = std::move(src.owner)] {};
+    if (!UploadTextures(plan.upload_bytes, plan.Uploads(), out_textures, std::move(on_copy_done))) {
       return BackOff();
     }
-    Rect old_rect = ContentRect();
-    ShowPlannedTextures(textures);
-    if (ContentRect().sk != old_rect.sk) tock |= Tock::Shape;
-    if (has_upload && !parameters_changed) {
+    if (has_upload && !src.parameters_changed) {
       write_alpha = 1;
       tock.drawing |= true;
     }
     checksum = sum;
     has_upload = true;
-    uploaded_object_monitor = observed_monitor;
+    uploaded_object_monitor = src.object_monitor;
     tock.draw = true;
-    if (!monitored) {
+    if (!src.monitored) {
       poll_interval = 0ms;
       tock.ing |= true;
     }
-    return tock;
+    return true;
   }
 
-  RRect CoarseBounds() const override { return RRect::MakeSimple(ContentRect(), 0); }
-  SkPath Shape() const override { return SkPath::Rect(ContentRect()); }
-
-  void Draw(SkCanvas& canvas) const override {
+  void DrawBorder(SkCanvas& canvas, Rect rect, float pixel) const {
     constexpr SkColor4f kReadOnlyBorderColor = "#686e7acc"_color4f;
     constexpr SkColor4f kWriteBorderColor = "#e21c28"_color4f;
-    Rect rect = ContentRect();
-    float pixel = 1 / canvas.getLocalToDeviceAs3x3().getMaxScale();
-    SkPaint paint;
-    sk_sp<SkShader> shader = has_upload ? MakeShader(rect, pixel) : nullptr;
-    if (shader) {
-      paint.setShader(std::move(shader));
-    } else {
-      paint.setColor4f(kPaperColor);
-    }
-    canvas.drawRect(rect, paint);
     SkPaint border;
     border.setStyle(SkPaint::kStroke_Style);
     border.setStrokeWidth(pixel);
@@ -424,8 +422,8 @@ struct SliceLayout {
   bool table = false;
   int records_per_row = 1;
   int record_texels = 1;
-  int band_rows = 0;
-  int bands = 1;
+  int range_rows = 0;
+  int ranges = 1;
   int last_row_texels = 0;
   int palette_row = 0;
 };
@@ -461,7 +459,7 @@ static SliceLayout PlanSlice(Size byte_count, BufferHint hint, uint64_t max_dime
   const uint64_t budget_rows = std::min(max_dimension, kMaxUploadBytes / width);
   layout.last_row_texels = last_row_texels;
   uint64_t height = 0;
-  auto AddBand = [&](uint64_t first_row, uint64_t rows) {
+  auto AddRange = [&](uint64_t first_row, uint64_t rows) {
     uint64_t full_rows =
         first_row + rows == total_rows && last_row_texels < width ? rows - 1 : rows;
     if (full_rows > 0) {
@@ -485,14 +483,17 @@ static SliceLayout PlanSlice(Size byte_count, BufferHint hint, uint64_t max_dime
     height += rows;
   };
   if (total_rows <= budget_rows) {
-    layout.band_rows = total_rows;
-    AddBand(0, total_rows);
+    layout.range_rows = total_rows;
+    AddRange(0, total_rows);
   } else {
-    layout.bands = 3;
-    layout.band_rows = budget_rows / 3;
-    AddBand(0, layout.band_rows);
-    AddBand((total_rows - layout.band_rows) / 2, layout.band_rows);
-    AddBand(total_rows - layout.band_rows, layout.band_rows);
+    layout.ranges = 3;
+    layout.range_rows = budget_rows / 3;
+    const uint64_t range_start = 0;
+    const uint64_t range_middle = (total_rows - layout.range_rows) / 2;
+    const uint64_t range_end = total_rows - layout.range_rows;
+    AddRange(range_start, layout.range_rows);
+    AddRange(range_middle, layout.range_rows);
+    AddRange(range_end, layout.range_rows);
   }
   plan.uploads[0] = {.color_type = kR8_unorm_SkColorType,
                      .width = (int)width,
@@ -503,122 +504,135 @@ static SliceLayout PlanSlice(Size byte_count, BufferHint hint, uint64_t max_dime
 
 constexpr Rect kSliceRect = Rect::MakeCenterZero(kLongerSide, kLongerSide);
 
-struct BufferSliceToy : BufferAdapterToy {
+struct BufferSliceToy : ObjectToy {
+  BufferUpload upload;
   SliceLayout layout;
-  SliceLayout planned;
   sk_sp<SkImage> texture;
 
-  BufferSliceToy(ui::Widget* parent, BufferSlice& slice) : BufferAdapterToy(parent, slice) {}
-
-  const Linked<Buffer>& SourceLink(Object& object) const override {
-    return static_cast<BufferSlice&>(object).source.target;
+  BufferSliceToy(ui::Widget* parent, BufferSlice& slice) : ObjectToy(parent, slice) {
+    observed_monitor = slice.monitor.load(std::memory_order_relaxed);
   }
 
-  Locked<Buffer> ShownBuffer(Object& object) const override {
-    return AcquireLocked(static_cast<BufferSlice&>(object).buffer.Bind());
+  void OnPoll(time::Timer& timer) override {
+    if (auto slice = LockOwner<BufferSlice>()) upload.Poll(*this, slice->source.target, timer);
   }
 
-  void PlanTextures(Object& object, Size byte_count, TexturePlan& plan) override {
-    uint64_t max_dimension = vk::graphite_context ? vk::graphite_context->maxTextureSize() : 0;
-    planned =
-        PlanSlice(byte_count, static_cast<BufferSlice&>(object).GetHint(), max_dimension, plan);
+  Tock Tick(time::Timer& timer) override {
+    Tock tock;
+    upload.TickFade(timer, tock);
+    auto slice = LockOwner<BufferSlice>();
+    if (!slice) return tock;
+    auto src = upload.Acquire(slice->source.target, AcquireLocked(slice->buffer.Bind()),
+                              observed_monitor, tock);
+    if (!src) return tock;
+    TexturePlan plan = {.upload_bytes = src.bytes};
+    SliceLayout next = PlanSlice(src.bytes.size(), slice->GetHint(), MaxTextureSize(), plan);
+    sk_sp<SkImage> next_texture;
+    if (upload.Upload(src, plan, {&next_texture, 1}, timer, tock)) {
+      layout = next;
+      texture = std::move(next_texture);
+    }
+    return tock;
   }
 
-  void ShowPlannedTextures(Span<sk_sp<SkImage>> textures) override {
-    layout = planned;
-    texture = std::move(textures[0]);
-  }
+  RRect CoarseBounds() const override { return RRect::MakeSimple(kSliceRect, 0); }
+  SkPath Shape() const override { return SkPath::Rect(kSliceRect); }
 
-  Rect ContentRect() const override { return kSliceRect; }
-
-  sk_sp<SkShader> MakeShader(Rect rect, float pixel) const override {
-    if (!texture) return nullptr;
-    static const sk_sp<SkImage> palette = [] {
-      using enum BufferHint::Kind;
-      constexpr SkColor kTableGroundColor = "#d4e8ca"_color;
-      constexpr SkColor kTableInkColor = "#32343a"_color;
-      constexpr SkColor kDataGroundColor = "#dad6d0"_color;
-      constexpr SkColor kDataInkColor = "#585046"_color;
-      constexpr SkColor kDataTextInkColor = "#485064"_color;
-      constexpr SkColor kCodeGroundColor = "#e2e6ee"_color;
-      constexpr SkColor kCodeInkColor = "#969eb0"_color;
-      constexpr SkColor kOpcodeGroundColor = "#d4def4"_color;
-      constexpr SkColor kOpcodeInkColor = "#7086ba"_color;
-      constexpr SkColor kCompressedGroundColor = "#ecdcc2"_color;
-      constexpr SkColor kCompressedInkColor = "#a88460"_color;
-      constexpr SkColor kPointerInkColor = "#006b5a"_color;
-      constexpr float kInkFloor = 0.14f;
-      constexpr uint8_t kCommonOpcodes[] = {0x48, 0x49, 0x4c, 0x4d, 0x41, 0x89, 0x8b,
-                                            0x8d, 0x0f, 0xe8, 0xe9, 0xeb, 0xc3, 0x74,
-                                            0x75, 0x83, 0x84, 0x85, 0xc7};
-      ByteColors rows[kPaletteRows];
-      SkColor colors[256];
-      for (int value = 0; value < 256; ++value) {
-        bool printable = value >= 32 && value < 127;
-        colors[value] = MixInk(kDataGroundColor, printable ? kDataTextInkColor : kDataInkColor,
-                               Density(value, kInkFloor));
-      }
-      rows[(int)Data] = MakeDistinctColors(colors);
-      for (int value = 0; value < 256; ++value) {
-        colors[value] = std::ranges::contains(kCommonOpcodes, value)
-                            ? MixInk(kOpcodeGroundColor, kOpcodeInkColor, value / 255.f)
-                            : MixInk(kCodeGroundColor, kCodeInkColor, value / 255.f);
-      }
-      rows[(int)Code] = MakeDistinctColors(colors);
-      rows[(int)Compressed] = MakeRamp(kCompressedGroundColor, kCompressedInkColor, 0);
-      rows[(int)Pointers] = MakeRamp(kDataGroundColor, kPointerInkColor, kInkFloor);
-      rows[kTablePaletteRow] = MakeRamp(kTableGroundColor, kTableInkColor, kInkFloor);
-      SkImageInfo info =
-          SkImageInfo::Make(256, kPaletteRows, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
-      return SkImages::RasterFromData(info, SkData::MakeWithCopy(rows, sizeof(rows)),
-                                      sizeof(rows[0]));
-    }();
-    Status status;
-    static auto effect = resources::CompileShader(embedded::assets_buffer_slice_sksl, status);
-    if (!OK(status)) FATAL << status;
-    constexpr float kRecordGap = 1;
-    constexpr float kGroupGap = 3;
-    constexpr int kMaxGroups = 64;
-    constexpr SkColor4f kSeparatorColor = "#b0aca3"_color4f;
-    const int width = texture->width();
-    const int height = texture->height();
-    const float width_px = rect.Width() / pixel;
-    const float height_px = rect.Height() / pixel;
-    int groups = 1;
-    float record_gap = 0;
-    if (layout.table) {
-      float best_cell = 0;
-      for (int g = 1; g <= std::min(height, kMaxGroups); ++g) {
-        float cell_width =
-            (width_px - (g - 1) * kGroupGap - g * (layout.records_per_row - 1) * kRecordGap) /
-            (g * width);
-        if (cell_width < 1) break;
-        float cell = std::min(cell_width, height_px / std::ceil(float(height) / g));
-        if (cell > best_cell) {
-          best_cell = cell;
-          groups = g;
-          record_gap = kRecordGap;
+  void Draw(SkCanvas& canvas) const override {
+    Rect rect = kSliceRect;
+    float pixel = 1 / canvas.getLocalToDeviceAs3x3().getMaxScale();
+    if (!texture) {
+      canvas.drawRect(rect, SkPaint(kPaperColor));
+    } else {
+      static const sk_sp<SkImage> palette = [] {
+        using enum BufferHint::Kind;
+        constexpr SkColor kTableGroundColor = "#d4e8ca"_color;
+        constexpr SkColor kTableInkColor = "#32343a"_color;
+        constexpr SkColor kDataGroundColor = "#dad6d0"_color;
+        constexpr SkColor kDataInkColor = "#585046"_color;
+        constexpr SkColor kDataTextInkColor = "#485064"_color;
+        constexpr SkColor kCodeGroundColor = "#e2e6ee"_color;
+        constexpr SkColor kCodeInkColor = "#969eb0"_color;
+        constexpr SkColor kOpcodeGroundColor = "#d4def4"_color;
+        constexpr SkColor kOpcodeInkColor = "#7086ba"_color;
+        constexpr SkColor kCompressedGroundColor = "#ecdcc2"_color;
+        constexpr SkColor kCompressedInkColor = "#a88460"_color;
+        constexpr SkColor kPointerInkColor = "#006b5a"_color;
+        constexpr float kInkFloor = 0.14f;
+        constexpr uint8_t kCommonOpcodes[] = {0x48, 0x49, 0x4c, 0x4d, 0x41, 0x89, 0x8b,
+                                              0x8d, 0x0f, 0xe8, 0xe9, 0xeb, 0xc3, 0x74,
+                                              0x75, 0x83, 0x84, 0x85, 0xc7};
+        ByteColors rows[kPaletteRows];
+        SkColor colors[256];
+        for (int value = 0; value < 256; ++value) {
+          bool printable = value >= 32 && value < 127;
+          colors[value] = MixInk(kDataGroundColor, printable ? kDataTextInkColor : kDataInkColor,
+                                 Density(value, kInkFloor));
+        }
+        rows[(int)Data] = MakeDistinctColors(colors);
+        for (int value = 0; value < 256; ++value) {
+          colors[value] = std::ranges::contains(kCommonOpcodes, value)
+                              ? MixInk(kOpcodeGroundColor, kOpcodeInkColor, value / 255.f)
+                              : MixInk(kCodeGroundColor, kCodeInkColor, value / 255.f);
+        }
+        rows[(int)Code] = MakeDistinctColors(colors);
+        rows[(int)Compressed] = MakeRamp(kCompressedGroundColor, kCompressedInkColor, 0);
+        rows[(int)Pointers] = MakeRamp(kDataGroundColor, kPointerInkColor, kInkFloor);
+        rows[kTablePaletteRow] = MakeRamp(kTableGroundColor, kTableInkColor, kInkFloor);
+        SkImageInfo info =
+            SkImageInfo::Make(256, kPaletteRows, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
+        return SkImages::RasterFromData(info, SkData::MakeWithCopy(rows, sizeof(rows)),
+                                        sizeof(rows[0]));
+      }();
+      Status status;
+      static auto effect = resources::CompileShader(embedded::assets_buffer_slice_sksl, status);
+      if (!OK(status)) FATAL << status;
+      constexpr float kRecordGap = 1;
+      constexpr float kGroupGap = 3;
+      constexpr int kMaxGroups = 64;
+      const int width = texture->width();
+      const int height = texture->height();
+      const float width_px = rect.Width() / pixel;
+      const float height_px = rect.Height() / pixel;
+      int groups = 1;
+      float record_gap = 0;
+      if (layout.table) {
+        float best_cell = 0;
+        for (int g = 1; g <= std::min(height, kMaxGroups); ++g) {
+          float cell_width =
+              (width_px - (g - 1) * kGroupGap - g * (layout.records_per_row - 1) * kRecordGap) /
+              (g * width);
+          if (cell_width < 1) break;
+          float cell = std::min(cell_width, height_px / std::ceil(float(height) / g));
+          if (cell > best_cell) {
+            best_cell = cell;
+            groups = g;
+            record_gap = kRecordGap;
+          }
         }
       }
+      SkRuntimeEffectBuilder builder(effect);
+      builder.child("bytes") = texture->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
+      builder.child("palette") = palette->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
+      builder.uniform("rect") = SkV4{rect.left, rect.top, rect.Width(), rect.Height()};
+      builder.uniform("pixel") = pixel;
+      builder.uniform("size") = SkV2{(float)width, (float)height};
+      builder.uniform("records_per_row") = (float)layout.records_per_row;
+      builder.uniform("record_texels") = (float)layout.record_texels;
+      builder.uniform("groups") = (float)groups;
+      builder.uniform("record_gap") = record_gap;
+      builder.uniform("group_gap") = kGroupGap;
+      builder.uniform("range_rows") = (float)layout.range_rows;
+      builder.uniform("ranges") = (float)layout.ranges;
+      builder.uniform("last_row_texels") = (float)layout.last_row_texels;
+      builder.uniform("palette_row") = (float)layout.palette_row;
+      builder.uniform("paper_color") = kPaperColor;
+      builder.uniform("separator_color") = kSeparatorColor;
+      SkPaint paint;
+      paint.setShader(builder.makeShader());
+      canvas.drawRect(rect, paint);
     }
-    SkRuntimeEffectBuilder builder(effect);
-    builder.child("bytes") = texture->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
-    builder.child("palette") = palette->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
-    builder.uniform("rect") = SkV4{rect.left, rect.top, rect.Width(), rect.Height()};
-    builder.uniform("pixel") = pixel;
-    builder.uniform("size") = SkV2{(float)width, (float)height};
-    builder.uniform("records_per_row") = (float)layout.records_per_row;
-    builder.uniform("record_texels") = (float)layout.record_texels;
-    builder.uniform("groups") = (float)groups;
-    builder.uniform("record_gap") = record_gap;
-    builder.uniform("group_gap") = kGroupGap;
-    builder.uniform("band_rows") = (float)layout.band_rows;
-    builder.uniform("bands") = (float)layout.bands;
-    builder.uniform("last_row_texels") = (float)layout.last_row_texels;
-    builder.uniform("palette_row") = (float)layout.palette_row;
-    builder.uniform("paper_color") = kPaperColor;
-    builder.uniform("separator_color") = kSeparatorColor;
-    return builder.makeShader();
+    upload.DrawBorder(canvas, rect, pixel);
   }
 
   Vec2AndDir ArgStart(const Interface::Table& arg) override {
@@ -639,8 +653,6 @@ constexpr StrView kPixelNames[] = {"gray8",  "gray16", "rgb24", "bgr24",
 PictureAdapter::PictureAdapter(Buffer target, PictureFormat format) : format(format) {
   buffer->Connect(target);
 }
-
-string_view PictureAdapter::Name() const { return "Picture Adapter"; }
 
 Ptr<Object> PictureAdapter::OnClone() const {
   auto lock = std::lock_guard(mutex);
@@ -744,7 +756,7 @@ static SkV3 AddPlane(TexturePlan& plan, int plane, uint64_t offset, uint64_t row
   return {(float)columns, (float)rows, (float)last_row_columns};
 }
 
-static PictureLayout PlanPicture(const PictureFormat& format, Size byte_count,
+static PictureLayout PlanPicture(const PictureFormat& format, Span<const char> bytes,
                                  uint64_t max_dimension, TexturePlan& plan) {
   using enum PictureFormat::Pixel;
   PictureLayout layout;
@@ -753,6 +765,7 @@ static PictureLayout PlanPicture(const PictureFormat& format, Size byte_count,
   if (format.width == 0 || format.height == 0 || format.row_stride == 0 || max_dimension == 0) {
     return layout;
   }
+  const uintptr_t base = (uintptr_t)bytes.data();
   vk::TextureUpload& picture = plan.uploads[0];
   uint64_t pixel_size = 1;
   switch (format.pixel) {
@@ -765,7 +778,7 @@ static PictureLayout PlanPicture(const PictureFormat& format, Size byte_count,
       break;
     case Gray16:
       pixel_size = 2;
-      if (format.row_stride % 2 == 0) {
+      if (format.row_stride % 2 == 0 && base % 2 == 0) {
         picture.color_type = kR16_unorm_SkColorType;
         layout.gray = true;
       } else {
@@ -782,7 +795,7 @@ static PictureLayout PlanPicture(const PictureFormat& format, Size byte_count,
     case RGBX32:
     case BGRX32:
       pixel_size = 4;
-      if (format.row_stride % 4 == 0) {
+      if (format.row_stride % 4 == 0 && base % 4 == 0) {
         picture.color_type =
             format.pixel == RGBX32 ? kRGB_888x_SkColorType : kBGRA_8888_SkColorType;
         picture.mipmapped = true;
@@ -798,7 +811,7 @@ static PictureLayout PlanPicture(const PictureFormat& format, Size byte_count,
   const uint64_t row_limit =
       std::min<uint64_t>({format.height, max_dimension, kMaxUploadBytes / (columns * pixel_size)});
   layout.windows[0] =
-      AddPlane(plan, 0, 0, format.row_stride, columns, pixel_size, row_limit, byte_count);
+      AddPlane(plan, 0, 0, format.row_stride, columns, pixel_size, row_limit, bytes.size());
   if (format.pixel != YUV420) return layout;
   const uint64_t chroma_columns =
       std::min<uint64_t>({(format.width + 1) / 2, format.chroma_row_stride, (columns + 1) / 2});
@@ -811,90 +824,416 @@ static PictureLayout PlanPicture(const PictureFormat& format, Size byte_count,
     if (plane_offsets[plane - 1] < 0) continue;
     layout.windows[plane] =
         AddPlane(plan, plane, plane_offsets[plane - 1], format.chroma_row_stride, chroma_columns, 1,
-                 chroma_row_limit, byte_count);
+                 chroma_row_limit, bytes.size());
   }
   return layout;
 }
 
-struct PictureAdapterToy : BufferAdapterToy {
+static Rect PictureRect(const PictureFormat& format) {
+  constexpr float kLongestAspect = 8;
+  float aspect = format.width > 0 && format.height > 0 ? float(format.width) / format.height : 1;
+  aspect = std::clamp(aspect, 1 / kLongestAspect, kLongestAspect);
+  return aspect >= 1 ? Rect::MakeCenterZero(kLongerSide, kLongerSide / aspect)
+                     : Rect::MakeCenterZero(kLongerSide * aspect, kLongerSide);
+}
+
+struct PictureAdapterToy : ObjectToy {
+  BufferUpload upload;
   PictureLayout layout;
-  PictureLayout planned;
   sk_sp<SkImage> planes[3];
 
-  PictureAdapterToy(ui::Widget* parent, PictureAdapter& adapter)
-      : BufferAdapterToy(parent, adapter) {}
-
-  const Linked<Buffer>& SourceLink(Object& object) const override {
-    return static_cast<PictureAdapter&>(object).buffer.target;
+  PictureAdapterToy(ui::Widget* parent, PictureAdapter& adapter) : ObjectToy(parent, adapter) {
+    observed_monitor = adapter.monitor.load(std::memory_order_relaxed);
   }
 
-  Locked<Buffer> ShownBuffer(Object& object) const override {
-    return static_cast<PictureAdapter&>(object).buffer->FindInterface();
+  void OnPoll(time::Timer& timer) override {
+    if (auto adapter = LockOwner<PictureAdapter>()) {
+      upload.Poll(*this, adapter->buffer.target, timer);
+    }
   }
 
-  void PlanTextures(Object& object, Size byte_count, TexturePlan& plan) override {
-    auto& adapter = static_cast<PictureAdapter&>(object);
+  Tock Tick(time::Timer& timer) override {
+    Tock tock;
+    upload.TickFade(timer, tock);
+    auto adapter = LockOwner<PictureAdapter>();
+    if (!adapter) return tock;
+    auto src = upload.Acquire(adapter->buffer.target, adapter->buffer->FindInterface(),
+                              observed_monitor, tock);
+    if (!src) return tock;
     PictureFormat format;
     {
-      auto lock = std::lock_guard(adapter.mutex);
-      format = adapter.format;
+      auto lock = std::lock_guard(adapter->mutex);
+      format = adapter->format;
     }
-    uint64_t max_dimension = vk::graphite_context ? vk::graphite_context->maxTextureSize() : 0;
-    planned = PlanPicture(format, byte_count, max_dimension, plan);
+    TexturePlan plan = {.upload_bytes = src.bytes};
+    PictureLayout next = PlanPicture(format, src.bytes, MaxTextureSize(), plan);
+    sk_sp<SkImage> next_planes[3];
+    if (upload.Upload(src, plan, next_planes, timer, tock)) {
+      if (PictureRect(next.format).sk != PictureRect(layout.format).sk) tock |= Tock::Shape;
+      layout = next;
+      std::ranges::move(next_planes, planes);
+    }
+    return tock;
   }
 
-  void ShowPlannedTextures(Span<sk_sp<SkImage>> textures) override {
-    layout = planned;
-    for (int i = 0; i < (int)std::size(planes); ++i) planes[i] = std::move(textures[i]);
-  }
+  RRect CoarseBounds() const override { return RRect::MakeSimple(PictureRect(layout.format), 0); }
+  SkPath Shape() const override { return SkPath::Rect(PictureRect(layout.format)); }
 
-  Rect ContentRect() const override {
-    constexpr float kLongestAspect = 8;
-    const PictureFormat& format = layout.format;
-    float aspect = format.width > 0 && format.height > 0 ? float(format.width) / format.height : 1;
-    aspect = std::clamp(aspect, 1 / kLongestAspect, kLongestAspect);
-    return aspect >= 1 ? Rect::MakeCenterZero(kLongerSide, kLongerSide / aspect)
-                       : Rect::MakeCenterZero(kLongerSide * aspect, kLongerSide);
-  }
-
-  sk_sp<SkShader> MakeShader(Rect rect, float pixel) const override {
-    if (layout.format.width == 0 || layout.format.height == 0) return nullptr;
-    Status status;
-    static auto effect = resources::CompileShader(embedded::assets_picture_adapter_sksl, status);
-    if (!OK(status)) FATAL << status;
-    constexpr SkColor4f kAbsentColor = "#bab5ac"_color4f;
-    bool zoomed_out = rect.Width() / pixel < layout.format.width;
-    auto PlaneShader = [&](const sk_sp<SkImage>& plane) {
-      if (!plane) return SkShaders::Color(SK_ColorBLACK);
-      if (zoomed_out && layout.texels_per_pixel == 1) {
-        return plane->makeRawShader(
-            SkSamplingOptions(SkFilterMode::kLinear,
-                              plane->hasMipmaps() ? SkMipmapMode::kLinear : SkMipmapMode::kNone));
-      }
-      return plane->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
-    };
-    SkRuntimeEffectBuilder builder(effect);
-    builder.child("picture") = PlaneShader(planes[0]);
-    builder.child("u_tex") = PlaneShader(planes[1]);
-    builder.child("v_tex") = PlaneShader(planes[2]);
-    builder.uniform("rect") = SkV4{rect.left, rect.top, rect.Width(), rect.Height()};
-    builder.uniform("pixel") = pixel;
-    builder.uniform("picture_size") = SkV2{(float)layout.format.width, (float)layout.format.height};
-    builder.uniform("window") = layout.windows[0];
-    builder.uniform("u_window") = layout.windows[1];
-    builder.uniform("v_window") = layout.windows[2];
-    builder.uniform("texels_per_pixel") = (float)layout.texels_per_pixel;
-    builder.uniform("channel_texels") = layout.channel_texels;
-    builder.uniform("gray") = layout.gray ? 1.f : 0.f;
-    builder.uniform("yuv") = layout.format.pixel == PictureFormat::Pixel::YUV420 ? 1.f : 0.f;
-    builder.uniform("paper_color") = kPaperColor;
-    builder.uniform("absent_color") = kAbsentColor;
-    return builder.makeShader();
+  void Draw(SkCanvas& canvas) const override {
+    Rect rect = PictureRect(layout.format);
+    float pixel = 1 / canvas.getLocalToDeviceAs3x3().getMaxScale();
+    if (layout.format.width == 0 || layout.format.height == 0) {
+      canvas.drawRect(rect, SkPaint(kPaperColor));
+    } else {
+      Status status;
+      static auto effect = resources::CompileShader(embedded::assets_picture_adapter_sksl, status);
+      if (!OK(status)) FATAL << status;
+      bool zoomed_out = rect.Width() / pixel < layout.format.width;
+      auto PlaneShader = [&](const sk_sp<SkImage>& plane) {
+        if (!plane) return SkShaders::Color(SK_ColorBLACK);
+        if (zoomed_out && layout.texels_per_pixel == 1) {
+          return plane->makeRawShader(
+              SkSamplingOptions(SkFilterMode::kLinear,
+                                plane->hasMipmaps() ? SkMipmapMode::kLinear : SkMipmapMode::kNone));
+        }
+        return plane->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
+      };
+      SkRuntimeEffectBuilder builder(effect);
+      builder.child("picture") = PlaneShader(planes[0]);
+      builder.child("u_tex") = PlaneShader(planes[1]);
+      builder.child("v_tex") = PlaneShader(planes[2]);
+      builder.uniform("rect") = SkV4{rect.left, rect.top, rect.Width(), rect.Height()};
+      builder.uniform("pixel") = pixel;
+      builder.uniform("picture_size") =
+          SkV2{(float)layout.format.width, (float)layout.format.height};
+      builder.uniform("window") = layout.windows[0];
+      builder.uniform("u_window") = layout.windows[1];
+      builder.uniform("v_window") = layout.windows[2];
+      builder.uniform("texels_per_pixel") = (float)layout.texels_per_pixel;
+      builder.uniform("channel_texels") = layout.channel_texels;
+      builder.uniform("gray") = layout.gray ? 1.f : 0.f;
+      builder.uniform("yuv") = layout.format.pixel == PictureFormat::Pixel::YUV420 ? 1.f : 0.f;
+      builder.uniform("paper_color") = kPaperColor;
+      builder.uniform("absent_color") = kAbsentColor;
+      SkPaint paint;
+      paint.setShader(builder.makeShader());
+      canvas.drawRect(rect, paint);
+    }
+    upload.DrawBorder(canvas, rect, pixel);
   }
 };
 
 std::unique_ptr<ObjectToy> PictureAdapter::MakeToy(ui::Widget* parent) {
   return std::make_unique<PictureAdapterToy>(parent, *this);
+}
+
+constexpr StrView kSampleKindNames[] = {"int16", "int32", "int64", "float32", "float64"};
+
+SamplesAdapter::SamplesAdapter(Buffer target, SamplesFormat format) : format(format) {
+  buffer->Connect(target);
+}
+
+Ptr<Object> SamplesAdapter::OnClone() const {
+  auto lock = std::lock_guard(mutex);
+  return MAKE_PTR(SamplesAdapter, buffer->FindInterface(), format);
+}
+
+void SamplesAdapter::SerializeState(ObjectSerializer& writer) const {
+  auto lock = std::lock_guard(mutex);
+  SerializeName(writer, "kind", kSampleKindNames, (int)format.kind);
+  writer.Key("channels");
+  writer.Uint(format.channels);
+}
+
+bool SamplesAdapter::DeserializeKey(ObjectDeserializer& d, StrView key) {
+  auto lock = std::lock_guard(mutex);
+  Status status;
+  if (key == "kind") {
+    int index = DeserializeName(d, kSampleKindNames, status);
+    if (index >= 0) format.kind = (SamplesFormat::Kind)index;
+  } else if (key == "channels") {
+    uint64_t channels = 0;
+    d.Get(channels, status);
+    if (OK(status) && channels > UINT8_MAX) {
+      AppendErrorMessage(status) += f("Channel count {} is larger than {}", channels, UINT8_MAX);
+    }
+    if (OK(status)) format.channels = channels;
+  } else {
+    return false;
+  }
+  if (!OK(status)) ReportError(status.ToStr());
+  return true;
+}
+
+constexpr int kMaxVisibleChannels = 8;
+
+struct SamplesLayout {
+  SamplesFormat format;
+  uint64_t texels_per_sample = 1;
+  uint64_t frames_per_row = 0;
+  uint64_t range_frames = 0;
+  uint64_t range_row_stride = 0;
+  uint64_t range_offsets[3] = {};
+  int ranges = 1;
+  int byte_shift = 0;
+  int limit_exp[kMaxVisibleChannels] = {};
+};
+
+static SamplesLayout PlanSamples(const SamplesFormat& format, Span<const char> bytes,
+                                 uint64_t max_dimension, TexturePlan& plan) {
+  SamplesLayout layout;
+  layout.format = format;
+  plan.upload_count = 1;
+  const uint64_t sample_size = SampleSize(format.kind);
+  const uint64_t frame_size = sample_size * format.channels;
+  const SkColorType color_type =
+      sample_size == 2 ? kR8G8_unorm_SkColorType : kRGBA_8888_SkColorType;
+  const uint64_t texel_size = SkColorTypeBytesPerPixel(color_type);
+  layout.texels_per_sample = sample_size / texel_size;
+  const uint64_t frame_texels = layout.texels_per_sample * format.channels;
+  if (frame_size == 0 || bytes.size() < frame_size || max_dimension < frame_texels) return layout;
+  const uintptr_t base = (uintptr_t)bytes.data();
+  const uint64_t lead = base % texel_size;
+  const uint64_t extra = lead > 0 ? 1 : 0;
+  const uint64_t total_frames = bytes.size() / frame_size;
+  layout.frames_per_row = std::min(std::bit_floor(max_dimension / frame_texels), total_frames);
+  const uint64_t row_texels = layout.frames_per_row * frame_texels;
+  const uint64_t row_bytes = layout.frames_per_row * frame_size;
+  const uint64_t total_texels = total_frames * frame_texels + extra;
+  const uint64_t total_rows = (total_texels + row_texels - 1) / row_texels;
+  const uint64_t budget_rows = std::min(max_dimension, kMaxUploadBytes / row_bytes);
+  uint64_t height;
+  if (total_rows <= budget_rows) {
+    const uint64_t full_rows = total_texels / row_texels;
+    const uint64_t tail_texels = total_texels % row_texels;
+    if (full_rows > 0) {
+      plan.regions[plan.region_count++] = {
+          .row_length = (uint32_t)row_texels,
+          .extent_w = (uint32_t)row_texels,
+          .extent_h = (uint32_t)full_rows,
+      };
+    }
+    if (tail_texels > 0) {
+      plan.regions[plan.region_count++] = {
+          .byte_offset = full_rows * row_bytes,
+          .row_length = (uint32_t)row_texels,
+          .dst_y = (uint32_t)full_rows,
+          .extent_w = (uint32_t)tail_texels,
+          .extent_h = 1,
+      };
+    }
+    layout.range_frames = total_frames;
+    layout.range_row_stride = total_rows;
+    height = total_rows;
+  } else {
+    const uint64_t range_rows = budget_rows / 3 > extra ? budget_rows / 3 - extra : 0;
+    if (range_rows == 0) return layout;
+    const uint64_t range_stride = range_rows + extra;
+    layout.ranges = 3;
+    layout.range_frames = range_rows * layout.frames_per_row;
+    layout.range_row_stride = range_stride;
+    const uint64_t range_start = 0;
+    const uint64_t range_middle = (total_frames - layout.range_frames) / 2;
+    const uint64_t range_end = total_frames - layout.range_frames;
+    const uint64_t first_frames[3] = {range_start, range_middle, range_end};
+    for (int range = 0; range < 3; ++range) {
+      layout.range_offsets[range] = first_frames[range] * frame_size;
+      plan.regions[plan.region_count++] = {
+          .byte_offset = layout.range_offsets[range],
+          .row_length = (uint32_t)row_texels,
+          .dst_y = (uint32_t)(range * range_stride),
+          .extent_w = (uint32_t)row_texels,
+          .extent_h = (uint32_t)range_rows,
+      };
+      if (extra > 0) {
+        plan.regions[plan.region_count++] = {
+            .byte_offset = layout.range_offsets[range] + layout.range_frames * frame_size,
+            .row_length = (uint32_t)row_texels,
+            .dst_y = (uint32_t)(range * range_stride + range_rows),
+            .extent_w = 1,
+            .extent_h = 1,
+        };
+      }
+    }
+    height = 3 * range_stride;
+  }
+  layout.byte_shift = lead;
+  plan.upload_bytes =
+      Span<const char>((const char*)(base - lead), total_frames * frame_size + extra * texel_size);
+  plan.uploads[0] = {.color_type = color_type,
+                     .alpha_type = sample_size == 2 ? kOpaque_SkAlphaType : kUnpremul_SkAlphaType,
+                     .width = (int)row_texels,
+                     .height = (int)height,
+                     .regions = {plan.regions, size_t(plan.region_count)}};
+  return layout;
+}
+
+static void ScanChannelScales(Span<const char> bytes, SamplesLayout& layout) {
+  using enum SamplesFormat::Kind;
+  constexpr uint64_t kScannedFrames = 8192;
+  const SamplesFormat& format = layout.format;
+  const Size sample_size = SampleSize(format.kind);
+  const Size frame_size = sample_size * format.channels;
+  const int channels = std::min<int>(format.channels, kMaxVisibleChannels);
+  const uint64_t frames = layout.ranges * layout.range_frames;
+  const uint64_t scanned = std::min(frames, kScannedFrames);
+  double peak[kMaxVisibleChannels] = {};
+  for (uint64_t i = 0; i < scanned; ++i) {
+    const uint64_t frame = i * frames / scanned;
+    const uint64_t range = frame / layout.range_frames;
+    const char* frame_bytes = bytes.data() + layout.range_offsets[range] +
+                              (frame - range * layout.range_frames) * frame_size;
+    for (int channel = 0; channel < channels; ++channel) {
+      const char* p = frame_bytes + channel * sample_size;
+      auto Read = [p](auto v) {
+        memcpy(&v, p, sizeof(v));
+        return (double)v;
+      };
+      double sample = 0;
+      switch (format.kind) {
+        case Int16:
+          sample = Read(int16_t{});
+          break;
+        case Int32:
+          sample = Read(int32_t{});
+          break;
+        case Int64:
+          sample = Read(int64_t{});
+          break;
+        case Float32:
+          sample = Read(float{});
+          break;
+        case Float64:
+          sample = Read(double{});
+          break;
+      }
+      if (std::isfinite(sample)) peak[channel] = std::max(peak[channel], std::abs(sample));
+    }
+  }
+  for (int channel = 0; channel < channels; ++channel) {
+    int exponent = 0;
+    double mantissa = std::frexp(peak[channel], &exponent);
+    layout.limit_exp[channel] = peak[channel] == 0 ? 0 : mantissa == 0.5 ? exponent - 1 : exponent;
+  }
+}
+
+constexpr Rect kSamplesRect = Rect::MakeCenterZero(kLongerSide, kLongerSide / 4);
+
+struct SamplesAdapterToy : ObjectToy {
+  BufferUpload upload;
+  SamplesLayout layout;
+  sk_sp<SkImage> texture;
+
+  SamplesAdapterToy(ui::Widget* parent, SamplesAdapter& adapter) : ObjectToy(parent, adapter) {
+    observed_monitor = adapter.monitor.load(std::memory_order_relaxed);
+  }
+
+  void OnPoll(time::Timer& timer) override {
+    if (auto adapter = LockOwner<SamplesAdapter>()) {
+      upload.Poll(*this, adapter->buffer.target, timer);
+    }
+  }
+
+  Tock Tick(time::Timer& timer) override {
+    Tock tock;
+    upload.TickFade(timer, tock);
+    auto adapter = LockOwner<SamplesAdapter>();
+    if (!adapter) return tock;
+    auto src = upload.Acquire(adapter->buffer.target, adapter->buffer->FindInterface(),
+                              observed_monitor, tock);
+    if (!src) return tock;
+    SamplesFormat format;
+    {
+      auto lock = std::lock_guard(adapter->mutex);
+      format = adapter->format;
+    }
+    TexturePlan plan = {.upload_bytes = src.bytes};
+    SamplesLayout next = PlanSamples(format, src.bytes, MaxTextureSize(), plan);
+    sk_sp<SkImage> next_texture;
+    if (upload.Upload(src, plan, {&next_texture, 1}, timer, tock,
+                      [&] { ScanChannelScales(src.bytes, next); })) {
+      layout = next;
+      texture = std::move(next_texture);
+    }
+    return tock;
+  }
+
+  RRect CoarseBounds() const override { return RRect::MakeSimple(kSamplesRect, 0); }
+  SkPath Shape() const override { return SkPath::Rect(kSamplesRect); }
+
+  void Draw(SkCanvas& canvas) const override {
+    Rect rect = kSamplesRect;
+    float pixel = 1 / canvas.getLocalToDeviceAs3x3().getMaxScale();
+    const SamplesFormat& format = layout.format;
+    const int width_px = rect.Width() / pixel;
+    const int height_px = rect.Height() / pixel;
+    const int visible_channels =
+        std::min({int(format.channels), height_px / 2, kMaxVisibleChannels});
+    canvas.drawRect(rect, SkPaint(kPaperColor));
+    if (texture && visible_channels > 0) {
+      Status status;
+      static auto effect = resources::CompileShader(embedded::assets_samples_adapter_sksl, status);
+      if (!OK(status)) FATAL << status;
+      constexpr SkColor4f kPlotGroundColor = "#f0f5ff"_color4f;
+      constexpr SkColor4f kZeroLineColor = "#b0c2de"_color4f;
+      constexpr SkColor4f kPlotLowestColor = "#3a1c80"_color4f;
+      constexpr SkColor4f kPlotBelowZeroColor = "#9e80d6"_color4f;
+      constexpr SkColor4f kPlotAboveZeroColor = "#609ce4"_color4f;
+      constexpr SkColor4f kPlotHighestColor = "#0e1a50"_color4f;
+      constexpr SkColor4f kBeyondRangeColor = "#966c42"_color4f;
+      const uint64_t frame_texels = layout.texels_per_sample * format.channels;
+      const int ranges = layout.ranges;
+      auto raw_shader = texture->makeRawShader(SkSamplingOptions(SkFilterMode::kNearest));
+      SkRuntimeEffectBuilder builder(effect);
+      builder.child("bytes") = raw_shader;
+      builder.uniform("pixel") = pixel;
+      builder.uniform("kind") = (float)format.kind;
+      builder.uniform("frame_texels") = (float)frame_texels;
+      builder.uniform("frames_per_row") = (float)layout.frames_per_row;
+      builder.uniform("byte_shift") = (float)layout.byte_shift;
+      builder.uniform("frame_count") = (float)layout.range_frames;
+      builder.uniform("paper_color") = kPaperColor;
+      builder.uniform("absent_color") = kAbsentColor;
+      builder.uniform("plot_ground_color") = kPlotGroundColor;
+      builder.uniform("zero_line_color") = kZeroLineColor;
+      builder.uniform("plot_lowest_color") = kPlotLowestColor;
+      builder.uniform("plot_below_zero_color") = kPlotBelowZeroColor;
+      builder.uniform("plot_above_zero_color") = kPlotAboveZeroColor;
+      builder.uniform("plot_highest_color") = kPlotHighestColor;
+      builder.uniform("beyond_range_color") = kBeyondRangeColor;
+      SkPaint paint;
+      for (int channel = 0; channel < visible_channels; ++channel) {
+        const float top = rect.top - pixel * (channel * (height_px + 1) / visible_channels);
+        const float bottom =
+            channel + 1 == visible_channels
+                ? rect.bottom
+                : rect.top - pixel * ((channel + 1) * (height_px + 1) / visible_channels - 1);
+        builder.uniform("channel_texel") = (float)(channel * layout.texels_per_sample);
+        builder.uniform("limit_exp") = (float)layout.limit_exp[channel];
+        for (int range = 0; range < ranges; ++range) {
+          const float left = rect.left + pixel * (range * (width_px + 1) / ranges);
+          const float right = range + 1 == ranges
+                                  ? rect.right
+                                  : rect.left + pixel * ((range + 1) * (width_px + 1) / ranges - 1);
+          const Rect cell_rect(left, bottom, right, top);
+          builder.uniform("rect") =
+              SkV4{cell_rect.left, cell_rect.top, cell_rect.Width(), cell_rect.Height()};
+          builder.uniform("first_row") = (float)(range * layout.range_row_stride);
+          paint.setShader(builder.makeShader());
+          canvas.drawRect(cell_rect, paint);
+        }
+      }
+      for (int range = 1; range < ranges; ++range) {
+        const float left = rect.left + pixel * (range * (width_px + 1) / ranges - 1);
+        canvas.drawRect(Rect(left, rect.bottom, left + pixel, rect.top), SkPaint(kSeparatorColor));
+      }
+    }
+    upload.DrawBorder(canvas, rect, pixel);
+  }
+};
+
+std::unique_ptr<ObjectToy> SamplesAdapter::MakeToy(ui::Widget* parent) {
+  return std::make_unique<SamplesAdapterToy>(parent, *this);
 }
 
 }  // namespace automat::library

@@ -1,13 +1,14 @@
 # Buffer Adapters
 
-This document describes the Picture Adapter, the toys that show the bytes of a Buffer as pictures
-(the toy of the Picture Adapter and the toy of the Buffer Slice), and the texture upload that both
-toys use: `UploadTextures` in src/textures.hpp and src/textures.cpp, and `vk::UploadTexturesDirect`
-in src/vk.hpp and src/vk.cpp. The objects and their toys are in src/library_buffer_adapters.hpp and
-src/library_buffer_adapters.cpp. The header exports only `library::BufferSlice` and
-`library::PictureAdapter`; the toys, the constants, the colours and the helper functions are private
-to the .cpp file. The Buffer Slice object and the Primitive Adapter
-(src/library_primitive_adapter.hpp) are described in `docs/parrots/Buffer.md`.
+This document describes the Picture Adapter and the Samples Adapter, the toys that show the bytes of
+a Buffer as pictures and plots (the toys of the two adapters and the toy of the Buffer Slice), and
+the texture upload that the toys use: `UploadTextures` in src/textures.hpp and src/textures.cpp, and
+`vk::UploadTexturesDirect` in src/vk.hpp and src/vk.cpp. The objects and their toys are in
+src/library_buffer_adapters.hpp and src/library_buffer_adapters.cpp. The header exports only
+`library::BufferSlice`, `library::PictureAdapter` and `library::SamplesAdapter`; the toys, the
+constants, the colours and the helper functions are private to the .cpp file. The Buffer Slice
+object and the Primitive Adapter (src/library_primitive_adapter.hpp) are described in
+`docs/parrots/Buffer.md`.
 
 ## What an adapter is
 
@@ -32,6 +33,14 @@ without a test of residency: a provider whose memory can be absent narrows its b
 `height`, and for planar 4:2:0 frames `chroma_row_stride` and the offsets of the two chroma planes
 from the first byte.
 
+`SamplesAdapter` uses `SamplesFormat` (src/memory_formats.hpp), which holds the `kind` of a
+sample (`Int16`, `Int32`, `Int64`, `Float32`, `Float64`, all little-endian) and the number of
+interleaved `channels`, from 0 to 255. A frame is one sample of every channel, and
+`SampleSize(kind) * channels` bytes long. The format is saved as `"kind"` with one of the
+names `"int16"`, `"int32"`, `"int64"`, `"float32"` and `"float64"`, and as `"channels"`. An unknown
+name, or a number of channels above 255, is reported on the adapter with `ReportError` and leaves
+the format unchanged.
+
 The adapters are registered with `HideInToolbar` (src/prototypes.cpp). They save their format under
 named keys; the buffer is saved as a link. Their argument uses the `Cable` style and stays visible
 while it is disconnected, so an adapter whose buffer was deleted keeps a connector that can be
@@ -44,63 +53,89 @@ adapter alone, such as a Buffer Slice of a File or a Cropped MemMeld that no boa
 the container has the default state, the object inside it is copied, saved and loaded together with
 the adapter (`docs/parrots/Object Ownership.md`):
 
-- `PictureAdapter::OnClone` connects the copy to the buffer of the original. When that buffer lies
+- `OnClone` of an adapter connects the copy to the buffer of the original. When that buffer lies
   inside `contents`, `Object::Clone` connects the copy again to the copy of the buffer, and the copy
   of a Buffer Slice inside `contents` is connected to the same source as the original slice. When
   the buffer lies outside the adapter, such as a File on a board, the copy stays connected to it.
 - The objects inside `contents` are saved under the `"containers"` member of the adapter and
   inserted into `contents` again when the adapter is loaded.
 
-src/library_buffer_adapters_test.cpp tests an adapter that reads through a Buffer Slice inside its
-`contents` before and after a copy, and the saved format.
-
 ## Upload in Tick, colours on the GPU in Draw
 
-Both toys read the bytes in `Tick` and upload them unchanged as textures; `Draw` reads no memory of
-the provider. A texture holds bytes, not colours: a texel of a Buffer Slice is one byte value, and
-the texels of a picture hold the channels of its pixel format. `Draw` binds the textures to a
-runtime shader (assets/buffer_slice.sksl, assets/picture_adapter.sksl) that maps every screen pixel
-to the texels under it and computes its colour. Because the shader works per screen pixel, the
+The toys read the bytes in `Tick` and upload them unchanged as textures; `Draw` reads no memory of
+the provider. A texture holds bytes, not colours: a texel of a Buffer Slice is one byte value, the
+texels of a picture hold the channels of its pixel format, and a texel of a plot holds two or four
+bytes of a sample. `Draw` binds the textures to a runtime shader (assets/buffer_slice.sksl,
+assets/picture_adapter.sksl, assets/samples_adapter.sksl) that maps every screen pixel to the
+texels under it and computes its colour. Because the shader works per screen pixel, the
 picture is exact at every zoom without a new upload. A zoom, a move or a change of the holder only
 draws the toy again, so `Tick` does not depend on the size of the toy on the screen and the toys do
 not override `TransformUpdated`.
 
-A provider such as the Assembler is locked for one tick at most: the checksum and the upload run
-inside one `BufferGuard` (`docs/parrots/Buffer.md`), and the drawing never waits for the provider.
+`Tick` holds the lock of a provider only while it takes the bytes: inside one `BufferGuard`
+(`docs/parrots/Buffer.md`) it takes the span of the bytes and a reference to the object of the
+buffer that holds the lock, and it ends the guard at once. `unlock` only notifies the provider of a
+modification, and an upload modifies nothing, so the plan, the checksum, `ScanChannelScales` and
+the upload read the bytes after the guard has ended. A provider such as the Assembler is therefore
+paused only while the bytes are taken, and the drawing never waits for the provider.
 
-### The base toy
+### The upload state of a toy
 
-`BufferAdapterToy` is the `ObjectToy` that both toys derive from. It implements `OnPoll`, `Tick`,
-`CoarseBounds`, `Shape` and `Draw` once, so the cadence of the uploads, the checksum, the call of
-the upload, the shape and the borders are the same for every adapter. It holds the checksum of the
-last complete upload, the poll interval, the monitor values and the state of the borders. Each toy
-holds its own textures (the toy of a Buffer Slice one `texture`, the toy of a Picture Adapter three
-`planes`) and its own layout, and implements six virtual functions:
+Every toy of this file derives directly from `ObjectToy` and holds a `BufferUpload` as its member
+`upload`. `BufferUpload` is a struct without virtual functions and without a base class. It holds
+the checksum of the last complete upload, the poll interval, the monitor values and the state of the
+borders, and its functions implement the cadence of the uploads, the checksum, the call of the
+upload and the borders once, so they are the same for every adapter. Each toy implements `OnPoll`,
+`Tick`, `CoarseBounds`, `Shape` and `Draw` itself. It locks its object with the type of the object
+(`LockOwner<BufferSlice>`, `LockOwner<PictureAdapter>` or `LockOwner<SamplesAdapter>`), so it needs
+no cast, and it passes the parts that differ between the adapters to the functions of `upload` as
+arguments:
 
-- `SourceLink` returns the link to the Buffer whose monitor tells when the shown bytes change: the
-  `buffer` of a Picture Adapter or the `source` of a Buffer Slice.
-- `ShownBuffer` returns the Buffer whose bytes the toy reads: the target of `buffer` for a Picture
-  Adapter, and the Buffer of the slice itself for a Buffer Slice.
-- `PlanTextures` reads the parameters of the object and plans the textures for the number of bytes
-  and `vk::graphite_context->maxTextureSize()`. It writes the uploads and their regions into the
-  `TexturePlan` of the tick, which lies on the stack of `Tick` and holds fixed arrays for three
-  uploads and six regions with their counts, and it stores in the toy as `planned` the layout that
-  `Draw` will use. The regions of each upload are a span of the regions of the plan, which is safe
-  because the plan is passed by reference and never copied. A layout holds only the values that
-  `Draw` reads, so the uploads and the regions are not kept in the toy.
-- `ShowPlannedTextures` receives the uploaded textures and makes `planned` the layout that `Draw`
-  uses.
-- `ContentRect` returns the rectangle of the toy. `CoarseBounds` and `Shape` are this rectangle, and
-  a `Tick` whose upload changes it returns `Tock::Shape`.
-- `MakeShader` returns the runtime shader that colours the textures for the current size of a screen
-  pixel, or null to draw paper.
+- `Poll` receives the toy and the link to the Buffer whose monitor tells when the shown bytes
+  change: the `buffer` of an adapter or the `source` of a Buffer Slice. `OnPoll` calls it.
+- `TickFade` fades the red border. `Tick` calls it first, also when the object of the toy is gone.
+- `Acquire` receives the same link, the Buffer whose bytes the toy reads and
+  `Toy::observed_monitor`. The Buffer is the target of `buffer` for an adapter, and the Buffer of
+  the slice itself for a Buffer Slice. `Acquire` decides whether the tick reads the bytes, takes the
+  bytes inside a guard that it ends at once, and returns a `Snapshot` with the span of the bytes, a
+  reference to the object of the buffer that holds the lock, and the values that the upload needs.
+  The snapshot is not ready when the buffer has a monitor and nothing changed, or when the shown
+  buffer is missing, and a tick with such a snapshot ends at once. A snapshot of a buffer without
+  bytes is ready, so the textures of a buffer that became empty are replaced.
+- The planner of the toy (`PlanSlice`, `PlanPicture` or `PlanSamples`) receives the parameters of
+  the object, the span of the bytes and `MaxTextureSize()`, which is
+  `vk::graphite_context->maxTextureSize()`. It uses only the address and the size of the span and
+  does not read the bytes, because it runs outside fault recovery. It writes the uploads and their
+  regions into the `TexturePlan` of the tick, which lies on the stack of `Tick` and holds
+  `upload_bytes` and fixed arrays for three uploads and six regions with their counts, and it
+  returns the layout that `Draw` will use. The offsets of the regions count from the start of
+  `upload_bytes`, which `Tick` sets to the bytes of the buffer and which the planner of a Samples
+  Adapter widens to texel boundaries. The regions of each upload are a span of the regions of the
+  plan, which is safe because the plan is passed by reference and never copied. A layout holds only
+  the values that `ScanChannelScales` and `Draw` read, so the uploads and the regions are not kept
+  in the toy.
+- `Upload` receives the snapshot, the plan, a span of the new textures and optionally a function
+  that adds to the new layout the values that need the bytes themselves. Only the toy of a Samples
+  Adapter passes such a function, which calls `ScanChannelScales` to compute the scale of each
+  channel (see the section on the scale of a channel). `Upload` computes the checksum, calls the
+  function, uploads, and returns true only after a complete upload.
+- `DrawBorder` draws the borders. The `Draw` of every toy calls it at the end.
 
-`Tick` takes one guard, plans, computes the checksum and uploads. The plan becomes the layout only
-after an upload that made every texture that has regions, so a tick that faults, finds no change
-or makes an incomplete upload keeps the previous textures together with their layout. An upload is
-incomplete, for example, when the staging copy faults or when the renderer has no upload recorder.
-`Draw` draws paper until the first complete upload and the shader of the toy afterwards, and then
-the borders.
+The new layout and the new textures lie on the stack of `Tick`: one texture for the toys of a
+Buffer Slice and of a Samples Adapter, and three planes for the toy of a Picture Adapter. `Tick`
+moves them into the members `layout` and `texture` or `planes` only when `Upload` returns true, so
+a tick that faults, finds no change or makes an incomplete upload keeps the previous textures
+together with their layout. An upload is complete when it made every texture that has regions. It
+is incomplete, for example, when the staging copy faults or when the renderer has no upload
+recorder. Until the first complete upload, `Draw` draws only paper and the borders.
+
+`CoarseBounds` and `Shape` are the rectangle of the toy: a constant for the toys of a Buffer Slice
+and of a Samples Adapter, and `PictureRect` of the format in the layout for the toy of a Picture
+Adapter, whose `Tick` returns `Tock::Shape` when an upload changes that rectangle. `Draw` draws the
+textures into that rectangle for the current size of a screen pixel. The toys of a Buffer Slice and
+of a Picture Adapter fill the whole rectangle with their runtime shader, or with paper when there
+is nothing to show. The toy of a Samples Adapter fills the rectangle with paper and draws one
+rectangle per channel and range over it.
 
 When the shown buffer is missing (a Picture Adapter whose buffer was deleted), `Tick` reads nothing,
 keeps the last textures and draws the gray border.
@@ -108,26 +143,28 @@ keeps the last textures and draws the gray border.
 ### Adding an adapter
 
 src/library_buffer_adapters.cpp starts with the parts that every adapter shares: the saved names,
-the limits of an upload, the checksum and `BufferAdapterToy`. A section per adapter follows, with
-its saved names, its object, its planner and its toy, in that order. Every constant stands next to
-the code that uses it. A new adapter adds such a section: an object with an
-`InterfaceArgument<Buffer>`, a format and `contents`, a planner that fills the uploads and their
-regions, a toy that implements the six functions, and a runtime shader in assets/.
+the limits of an upload, the checksum and `BufferUpload`. A section per adapter follows, with its
+saved names, its object, its planner and its toy, in that order. Every constant stands next to the
+code that uses it. A new adapter adds such a section: an object with an `InterfaceArgument<Buffer>`,
+a format and `contents`, a planner that fills the uploads and their regions, a toy that derives from
+`ObjectToy`, holds a `BufferUpload` and implements `OnPoll`, `Tick`, `CoarseBounds`, `Shape` and
+`Draw` with it, a function that adds to the layout the values computed from the bytes when the
+layout needs them, and a runtime shader in assets/.
 
 ### When to upload
 
 The rule depends on whether the observed buffer has a monitor:
 
-- A buffer with a monitor (a File): `OnPoll` calls `Buffer::PollChanged` and wakes the toy only when
-  the monitor changed. `Tick` reads the bytes only after such a change, after a change of the
-  parameters or before the first upload, and returns at once in the ticks of the fading red border.
-  After an upload the toy is idle until the monitor changes again. Whether the buffer has a monitor
-  is tested again in every tick, because the link can change.
+- A buffer with a monitor (a File): `BufferUpload::Poll` calls `Buffer::PollChanged` and wakes the
+  toy only when the monitor changed. `Tick` reads the bytes only after such a change, after a change
+  of the parameters or before the first upload, and returns at once in the ticks of the fading red
+  border. After an upload the toy is idle until the monitor changes again. Whether the buffer has a
+  monitor is tested again in every tick, because the link can change.
 - A buffer without a monitor (a MemMeld, a Cropped MemMeld, a Buffer Slice): `Tick` computes the
   checksum at every tick. When the checksum changed, the toy uploads and ticks again in the next
   frame. When it did not change, or when the upload was incomplete, the wait before the next tick
-  doubles, from 20 ms up to 1 s. `OnPoll` wakes the toy only when no tick is scheduled, so it never
-  shortens that wait.
+  doubles, from 20 ms up to 1 s. `BufferUpload::Poll` wakes the toy only when no tick is scheduled,
+  so it never shortens that wait.
 - The parameters changed when the monitor of the object of the toy (`Toy::observed_monitor`) changed
   since the last upload: `Argument::Connect`, `SetRange`, `SetHint` and every writer of the format
   bump it. A change of the parameters always uploads. The constructor of the toy starts with the
@@ -139,8 +176,8 @@ An idle toy, one that nothing woke and whose border has faded, makes no `Tick` a
 
 ### The checksum
 
-`Checksum` hashes exactly the rows that the plan of the tick uploads, together with the number of
-bytes, the uploads and their regions. It mixes 8-byte words into four independent 64-bit
+`Checksum` hashes exactly the rows that the plan of the tick uploads, together with the size of
+`upload_bytes`, the uploads and their regions. It mixes 8-byte words into four independent 64-bit
 lanes (an exclusive or, a multiplication by 0x9e3779b97f4a7c15 and a rotation by 29 bits), so the
 lanes do not wait for each other. It runs inside `ERROR_RECOVERY_TRY`
 (`docs/parrots/Error Recovery.md`), because the memory of another process can be unmapped or
@@ -148,7 +185,10 @@ truncated during a read; a fault ends the tick, and the toy keeps its last textu
 reads every page that the upload reads after it, so a page that faults is found before the GPU reads
 it.
 
-An upload after a change of the checksum without a change of the parameters sets the red border.
+When the checksum changed, the parameters changed or nothing was uploaded yet, the function that
+`Upload` received runs inside the same `ERROR_RECOVERY_TRY`, right after the checksum, so a fault in
+either ends the tick without an upload. An upload after a change of the checksum without a change
+of the parameters sets the red border.
 
 ### The limits of one texture
 
@@ -168,20 +208,24 @@ no fault recovery, and it receives the recorder that wraps its images as a param
 
 A call uploads several textures from one span of bytes, one `vk::TextureUpload` per texture, so one
 call carries every texture of a picture, such as the three planes of a `YUV420` frame. An upload
-holds the colour type and the size of its texture, whether the texture has mipmaps, and a span of
-its regions. A `vk::TextureUpload::Region` describes one copy: `extent_w` by `extent_h` texels that
-start at `byte_offset` and whose rows lie `row_length` texels apart in the bytes, copied to
-(`dst_x`, `dst_y`) in the texture. An upload without regions makes no texture. Regions let one call
-upload a strided window of a picture or several bands of a Buffer Slice without a copy on the CPU.
-The colour types are `kR8_unorm` (`VK_FORMAT_R8_UNORM`), `kR16_unorm` (`VK_FORMAT_R16_UNORM`),
-`kRGB_888x` and `kRGBA_8888` (`VK_FORMAT_R8G8B8A8_UNORM`) and `kBGRA_8888`
-(`VK_FORMAT_B8G8R8A8_UNORM`). A region must lie inside the bytes and inside its texture, and a
-texture side must not exceed `vk::graphite_context->maxTextureSize()`; `vk::UploadTexturesDirect`
-asserts this, because the planners guarantee it.
+holds the colour type, the alpha type and the size of its texture, whether the texture has mipmaps,
+and a span of its regions. A `vk::TextureUpload::Region` describes one copy: `extent_w` by
+`extent_h` texels that start at `byte_offset` and whose rows lie `row_length` texels apart in the
+bytes, copied to (`dst_x`, `dst_y`) in the texture. An upload without regions makes no texture.
+Regions let one call upload a strided window of a picture or several ranges of a Buffer Slice
+without a copy on the CPU. The colour types are `kR8_unorm` (`VK_FORMAT_R8_UNORM`), `kR8G8_unorm`
+(`VK_FORMAT_R8G8_UNORM`), `kR16_unorm` (`VK_FORMAT_R16_UNORM`), `kRGB_888x` and `kRGBA_8888`
+(`VK_FORMAT_R8G8B8A8_UNORM`) and `kBGRA_8888` (`VK_FORMAT_B8G8R8A8_UNORM`). Both paths make the
+image with the alpha type of the upload. The alpha type is `kOpaque_SkAlphaType` by default, and the
+Samples Adapter sets `kUnpremul_SkAlphaType` for its `kRGBA_8888` texture, because the fourth byte
+of its texels holds data: an opaque alpha type allows Skia to assume that the fourth channel is 1,
+and a raw shader does not premultiply an unpremultiplied image. A region must lie inside the bytes
+and inside its texture, and a texture side must not exceed `vk::graphite_context->maxTextureSize()`;
+`vk::UploadTexturesDirect` asserts this, because the planners guarantee it.
 
 Texels that no region covers are not initialized on either path. The planners leave such texels
-only after the last complete pixel of a partial last row, where the shaders draw paper or absent
-pixels.
+only at the end of a partial row, after its last complete pixel or frame or after the added texel of
+a plot, where the shaders draw paper or absent pixels, or which the shader of a plot never reads.
 
 ### UploadTextures
 
@@ -194,15 +238,14 @@ for the GPU. Without an image provider or without its upload
 recorder, before the renderer is initialized or after it has shut down, `UploadTextures` makes no
 texture, calls `on_copy_done` and returns false.
 
-The caller passes `on_copy_done` when the bytes stay readable after its guard ends: the toys pass a
-function that holds a reference to the object of the buffer that holds the lock when the table of
-that buffer has no `unlock` (`docs/parrots/Buffer.md`), which is a MemMeld, also behind a Buffer
-Slice or a Cropped MemMeld. Without `on_copy_done`, `UploadTextures` calls
-`vk::WaitForTextureUploads` after it has released the mutex when `vk::UploadTexturesDirect`
-submitted a copy, so the GPU reads the bytes while the caller still holds its guard. A File, the
-Assembler and an Instruction have work in `unlock`, and their uploads wait. An upload that only the
-staging copy makes reads the bytes on the CPU before `UploadTextures` returns, so it does not wait
-for the pending uploads of other toys.
+The caller passes `on_copy_done` when the bytes stay readable after `UploadTextures` returns. The
+toys pass a function that holds a reference to the object of the buffer that held the lock, for
+every provider, so the GPU reads the bytes after the guard has ended and the render thread does
+not wait for the copy. The toys pass no function only when `lock` returned no buffer. Without
+`on_copy_done`, `UploadTextures` calls `vk::WaitForTextureUploads` after it has released the mutex
+when `vk::UploadTexturesDirect` submitted a copy, so the GPU has read the bytes when
+`UploadTextures` returns. An upload that only the staging copy makes reads the bytes on the CPU
+before `UploadTextures` returns, so it does not wait for the pending uploads of other toys.
 
 Every texture with regions that the GPU path did not make is copied by the staging copy.
 `UploadTextures` returns whether every texture with regions was made.
@@ -218,10 +261,11 @@ without regions, it submits nothing.
   hold the bytes. Page ranges that overlap or touch are merged, also across textures, and every
   disjoint page range is imported as a `VkBuffer` of its own (`ImportMemoryRange`). The three planes
   of a contiguous `YUV420` frame therefore import as one buffer, and the unread gaps between the
-  three bands of a large Buffer Slice are not imported, so a driver that pins imported pages pins
-  only the bands.
-  When the offset of a region in its range is not a multiple of the texel size, the function makes
-  no texture.
+  three ranges of a large Buffer Slice are not imported, so a driver that pins imported pages pins
+  only the ranges.
+  When the offset of a region in its imported range is not a multiple of the texel size, the
+  function makes no texture. The planners of the toys start every region at an address that is a
+  multiple of its texel size, so every upload of a toy can take this path.
 - `CreateAndWrapImage` allocates each device-local image through the memory allocator of Skia
   (`vk::memory_allocator`, VMA), so the images are sub-allocated from the blocks that Skia uses, and
   wraps it into an `SkImage` on the given recorder right away. The release procedure of an image
@@ -294,13 +338,13 @@ The texture is one `R8_UNORM` texture whose rows are rows of bytes:
 - A table (`period` above 0) has rows of as many whole records as make at least 32 bytes, at most as
   many as fit in the largest texture side and in the bytes. A record longer than the largest texture
   side has a row of its own, and the texture shows its first bytes.
-- When the rows fit into one texture, one band holds all of them. Otherwise the texture holds three
-  bands of whole rows: the start, the middle and the end of the slice, so the last byte stays
-  visible. Each band is one region of the upload, and the partial last row is a region of its own.
+- When the rows fit into one texture, one range holds all of them. Otherwise the texture holds three
+  ranges of whole rows: the start, the middle and the end of the slice, so the last byte stays
+  visible. Each range is one region of the upload, and the partial last row is a region of its own.
 
-`MakeShader` passes the layout to assets/buffer_slice.sksl. The shader draws paper after the last
-byte of the partial last row and a separator line of one screen pixel at the borders between bands.
-In a table, `MakeShader` chooses the number of groups of rows that are shown side by side from the
+`Draw` passes the layout to assets/buffer_slice.sksl. The shader draws paper after the last byte of
+the partial last row and a separator line of one screen pixel at the borders between ranges. In a
+table, `Draw` chooses the number of groups of rows that are shown side by side from the
 size of the toy on the screen: the number, up to 64, that makes the smaller side of a byte cell
 largest while every byte keeps at least one screen pixel of width. Groups are 3 screen pixels apart
 and the records of a row 1 pixel apart, both drawn as paper. When no number of groups gives a byte
@@ -335,16 +379,22 @@ row are uploaded as a second region of the plane, as the partial last row of a B
 This also holds for the first row, when the bytes are fewer than one row. `AddPlane` plans the
 rows and the regions of one plane, and every plane has a window of three numbers for the shader:
 its columns, its rows and the columns of its last row. The chroma planes of a `YUV420` frame use the
-same rule with `chroma_row_stride`. The texture per format:
+same rule with `chroma_row_stride`.
+
+A texel of two or four bytes is used only when both the row stride and the address of the first
+byte are multiples of the pixel size, because the GPU path copies a region only when its start is
+a multiple of the texel size. A picture whose bytes start at another address, such as the picture
+of a Buffer Slice whose range starts at an odd offset, is uploaded as `R8_UNORM` texels, so every
+picture takes the GPU path. The texture per format:
 
 | format | texture | texels per pixel | row length | mipmaps |
 |---|---|---|---|---|
 | `Gray8` | `R8_UNORM` | 1 | `row_stride` | yes |
-| `Gray16`, even stride | `R16_UNORM` | 1 | `row_stride / 2` | no |
-| `Gray16`, odd stride | `R8_UNORM` | 2, the high byte is shown | `row_stride` | no |
+| `Gray16`, even stride and even address | `R16_UNORM` | 1 | `row_stride / 2` | no |
+| `Gray16`, odd stride or odd address | `R8_UNORM` | 2, the high byte is shown | `row_stride` | no |
 | `RGB24`, `BGR24` | `R8_UNORM` | 3 | `row_stride` | no |
-| `RGBX32`, `BGRX32`, stride a multiple of 4 | `R8G8B8A8_UNORM`, `B8G8R8A8_UNORM` | 1 | `row_stride / 4` | yes |
-| `RGBX32`, `BGRX32`, other stride | `R8_UNORM` | 4 | `row_stride` | no |
+| `RGBX32`, `BGRX32`, stride and address multiples of 4 | `R8G8B8A8_UNORM`, `B8G8R8A8_UNORM` | 1 | `row_stride / 4` | yes |
+| `RGBX32`, `BGRX32`, other stride or address | `R8_UNORM` | 4 | `row_stride` | no |
 | `YUV420` | three `R8_UNORM` planes | 1 | `row_stride`, `chroma_row_stride` | no |
 
 A `YUV420` frame uploads its Y, U and V planes as three textures in one call, and the shader
@@ -362,6 +412,120 @@ one texel per pixel is sampled with nearest filtering when one picture pixel cov
 screen pixel, and with linear filtering, with mipmaps when the texture has them, when the picture is
 zoomed out. A texture with several texels per pixel is always read with nearest filtering, because
 the shader reads the channels of a pixel from separate texels.
+
+## The toy of a Samples Adapter
+
+The toy shows the frames as plots in a rectangle of 4 cm by 1 cm, one plot per visible channel and
+range. The toy uploads the bytes unchanged and leaves the decoding of the samples to
+assets/samples_adapter.sksl, so every plot is exact at every zoom, from many frames per screen
+pixel to many screen pixels per frame, without a new upload.
+
+### The texture
+
+`PlanSamples` plans one texture whose rows hold whole frames. An `Int16` sample is one
+`R8G8_UNORM` texel, an `Int32` or `Float32` sample is one `R8G8B8A8_UNORM` texel, and an `Int64` or
+`Float64` sample is two `R8G8B8A8_UNORM` texels, the low four bytes first. The shader therefore
+reads one texel for most samples and two for an `Int64` and for some `Float64` values (see the
+section on the scale of a channel). The regions give their widths and row lengths in texels and
+their offsets in bytes.
+
+The GPU path copies a region only when its start is a multiple of the texel size. When the bytes
+start at an address that is not such a multiple, such as the samples of a Buffer Slice whose range
+starts at an odd offset, `PlanSamples` widens `upload_bytes` to texel boundaries: it starts at the
+multiple of the texel size below the first byte, `byte_shift` bytes earlier, and every run of frames
+in the texture is followed by one added texel, which holds the last bytes of its last frame. The
+texel size of 2 or 4 bytes divides 4096, so the widened span stays inside the pages that hold the
+frames, and the GPU path imports no other page. The shader takes the bytes of a sample from its
+texel and the next one, shifted by `byte_shift`, so it reads twice as many texels as for aligned
+bytes. The texel after the last texel of a row is the first texel of the next row, which after the
+last row of a range is the added texel. The bytes before the first frame and after the last frame
+are uploaded but not shown.
+
+A frame is at most 510 texels long (255 channels of two texels), and every Vulkan device has a
+largest texture side of at least 4096 texels, so a frame never spans two rows. A row holds the
+largest power of two of frames that fits into the largest texture side, or all frames when they fit
+into one row. The power of two keeps the division of a frame index by the number of frames per row
+exact in the 32-bit floating point arithmetic of the shader. Trailing bytes that do not form a whole
+frame are not shown.
+
+- When the rows fit into 8 MiB and into the largest texture side, one range holds all frames: one
+  region of full rows, and a second region for the partial last row, which ends with the added
+  texel of unaligned bytes.
+- Otherwise the texture holds three ranges of the same number of whole rows: frames from the start,
+  the middle and the end of the buffer. Each range is one contiguous run of frames and one region of
+  the upload, and the last range ends with the last frame, so no range has a partial row. For
+  unaligned bytes, each range has one row fewer and is followed by a row whose first texel is the
+  added texel of the range, a region of its own, so the texture keeps its height and has six
+  regions. The layout keeps the row stride of the ranges, from which `Draw` passes the first row of
+  each range to the shader, and the offsets of the ranges in the bytes, from which
+  `ScanChannelScales` reads the frames.
+
+### The scale of a channel
+
+The plots of a channel show the values from -2^e to 2^e, where e is the smallest integer for which
+the largest finite absolute value of the channel is at most 2^e, and 0 when that value is 0.
+`ScanChannelScales` computes e for the first eight channels in `double`, from at most 8192 frames
+evenly spaced over the frames of the ranges, and only after a change of the checksum, so a buffer
+that does not change costs no scan. Every plot receives the exponent of its channel as the uniform
+`limit_exp`. The shader subtracts e from the exponent of each sample before it calls `exp2`, so a
+sample of every kind is normalized into [-1, 1] with 32-bit floating point arithmetic, without an
+overflow or an underflow, also for values such as 1e200 in `Float64` or `INT64_MIN` in `Int64`:
+
+- An integer is read as 16-bit words: one from the texel of an `Int16`, two from the texel of an
+  `Int32` and four from the two texels of an `Int64`. An `Int16` is exact in 32-bit floating point
+  arithmetic and is read with its sign. The words of a wider integer are summed from the least
+  significant word up, in Horner's scheme, and the magnitude of a negative one is formed from the
+  complemented words plus one, because the sum of a negative high word and positive low words loses
+  the low words of small negative values to rounding.
+- `Float32` and `Float64` are decoded from their sign, exponent and fraction bits. The power of two
+  is clamped so that a value far beyond the scale stays finite. A `Float32` keeps its whole
+  fraction, also when it is subnormal, so bytes of small integers read as floating point values
+  still show their shape.
+- A `Float64` is read from the texel of its high four bytes, which hold the sign, the exponent and
+  the high 20 bits of the fraction. The low 32 bits of the fraction of a normal value are dropped,
+  which leaves 21 significant bits. The texel of the low four bytes is read in two cases only: for
+  an exponent of all ones with zero high fraction bits, where the low bits tell an infinity from a
+  NaN, and for a subnormal value, whose fraction is summed from its high 20 bits and its low 32 bits,
+  so a value such as 1.5 × 2^-1042 is drawn with its whole fraction. The second case reads the texel
+  only when the scale of the channel is below 2^-992, because under a larger scale a subnormal value
+  is below 2^-30 of the scale and is drawn on the row of zero.
+
+### The plots
+
+`Draw` chooses the number of visible channels from the size of the toy on the screen: the
+number of channels, at most half the height in screen pixels and at most 8
+(`kMaxVisibleChannels`). It fills the rectangle of the toy with paper and divides it into one
+rectangle per visible channel and range. The edges of these rectangles lie a whole number of screen
+pixels away from the top left corner of the toy. The rectangles of two channels are one screen
+pixel of paper apart, and between two ranges `Draw` draws a vertical separator line of one
+screen pixel in the colour of the separators of the Buffer Slice. The last channel ends at the
+bottom of the toy and the last range at its right side.
+
+Each rectangle is drawn with assets/samples_adapter.sksl, which plots one channel over the frames of
+one range. The uniforms that differ between the rectangles are the rectangle itself, `channel_texel`
+(the first texel of the channel inside a frame), `first_row` (the first row of the range in the
+texture) and `limit_exp`; the other uniforms and the shader of the texture are set once per call of
+`Draw` on one `SkRuntimeEffectBuilder`. The shader therefore does not divide the toy into channels
+and ranges, and the gaps and the separators are plain rectangles. The shader rounds the height of
+its rectangle to a whole number of rows and clamps the row of every screen pixel into these rows, so
+the top row and the bottom row of a plot, which mark values beyond the scale, are the first and the
+last row of screen pixels of its rectangle.
+
+In each plot, a column of one screen pixel covers an equal share of the frames of the range; when a
+frame covers several columns, a column shows the frame under its center. The column takes the
+minimum and the maximum of at most 16 evenly spaced frames of its share, the first and the last
+frame included, and adds the last frame of the previous column. The trace is therefore continuous
+inside a range and never joins two ranges.
+
+- The ink covers the rows between the maximum and the minimum. Its colour is a vertical gradient
+  whose hue shows the sign: blue above zero and purple below zero, both darker towards the top and
+  the bottom of the plot. The row of zero is drawn as a line on the light ground of the plot.
+- A column with a sample above 2^e marks the top row of its plot in brown, and a column with a
+  sample below -2^e marks the bottom row. An infinity counts as a value beyond the scale.
+- NaN samples are skipped. A column whose samples are all NaN is drawn as absent, like the pixels of
+  a picture without memory.
+- The texture is sampled with nearest filtering, because a texel holds two or four bytes of a
+  sample.
 
 ## Borders
 
@@ -382,12 +546,37 @@ the new size on the screen.
 ## Cost
 
 Measured in the fast variant on the development virtual machine, with llvmpipe as the Vulkan driver,
-for the three bands of a Buffer Slice of a File of 64 MiB (one texture of 8 MiB with a partial last
+for the three ranges of a Buffer Slice of a File of 64 MiB (one texture of 8 MiB with a partial last
 row), as the 10th to the 90th percentile of more than 3000 uploads by a test build that uploads in
 every frame: the checksum takes 0.35 to 0.40 ms; `UploadTextures` takes 1.3 to 1.8 ms when it waits
-for the fence, as it does for a File, and 0.07 to 0.33 ms when the upload stays pending, as it does
-for a buffer without `unlock` (measured with the same File on that path). A toy over a buffer
+for the fence, as it does without `on_copy_done`, and 0.07 to 0.33 ms when the upload stays pending,
+as it does for every toy. A toy over a buffer
 without a monitor that does not change computes one checksum per second after the wait has grown.
+
+The toy of a Samples Adapter was measured with the same driver, with the toy 1136 by 284 screen
+pixels large. A test build that draws the toy in every rendered frame measured the median over 1200
+rendered frames, with buffers of 48000 frames of samples: drawing one `Float32` channel raised the
+render time of a frame (`real_render_millis` in src/renderer.cpp) from 6.4 ms for the same
+rectangle drawn as paper to 7.7 ms, and the processor time of all threads of the process by about
+30 ms per rendered frame; eight `Float64` channels raised the render time to 8.2 ms and the
+processor time by about 34 ms. The frame rate stayed at 60 frames per second. Per upload, measured
+as the median of more than 2000 uploads by a test build that uploads in every frame, the checksum
+took 0.012 ms for 192 KB and 0.41 ms for the three ranges of a file of 24 MiB, `ScanChannelScales`
+took 0.03 ms, and `UploadTextures` took 0.28 ms for 192 KB and 1.66 ms for the 7.9 MiB of the three
+ranges when it waited for the fence.
+
+On Windows 11 with an Intel HD Graphics 620 (`harder`, Vulkan 1.3.215, 4096-byte host pointer
+alignment), the same 1136 by 284 pixel toy redrawing continuously (redrawn on every second frame
+while a cable sits under it) raised `real_render_millis` on drawn frames from 10.30 ms for paper
+alone to 15.15 ms for two `Int16` channels (59.7 frames per second), 16.67 ms for one `Float32`
+channel (57.6 frames per second), 17.44 ms for eight `Float64` channels (56.6 frames per second)
+and 15.40 ms for three ranges of a 24 MiB `Float32` file (59.1 frames per second), compared with
+18.00 ms, 19.17 ms, 29.54 ms (42.3 frames per second) and 18.05 ms before the switch from `R8_UNORM`
+to `RG8_UNORM` and `RGBA8_UNORM`. On the same host, one asynchronous direct upload per frame took a
+median `UploadTextures` time of 0.35 ms for 192 KB, 0.41 ms for 3 MiB and 0.82 ms for the three
+ranges of a 24 MiB file or a 64 MiB Buffer Slice (compared with 2.01 to 2.05 ms for the staging
+fallback at 8 MiB), and unaligned slices at offset 1 stayed on `UploadTexturesDirect` at 0.30 ms
+for 192 KB and 0.92 ms for three ranges.
 
 ## Known limits
 
@@ -396,8 +585,8 @@ without a monitor that does not change computes one checksum per second after th
 - Rows that 8 MiB or the largest texture side leave out of a picture are drawn as absent, like rows
   past the end of the bytes, and columns that the largest texture side leaves out are drawn as
   paper, like columns beyond the row stride.
-- The red border appears only when the uploaded bytes change, so a write to bytes outside the bands
-  of a Buffer Slice or outside the window of a picture draws no red border.
+- The red border appears only when the uploaded bytes change, so a write to bytes outside the three
+  ranges of a Buffer Slice or outside the window of a picture draws no red border.
 - The texels after the last complete pixel of a partial last row are not initialized. The Buffer
   Slice samples its texture with nearest filtering and never shows them, but the linear filtering
   and the mipmaps of a zoomed-out picture can mix their values into the neighbouring pixels.
@@ -411,3 +600,23 @@ without a monitor that does not change computes one checksum per second after th
   expired, so a polled toy without its object is ticked in every frame although it reads nothing.
 - A toy over a buffer with a monitor does not repeat an incomplete upload before the monitor of the
   buffer or the parameters change, so it keeps its previous textures until then.
+- A plot shows a single outstanding frame, such as an infinity among finite values, only when one of
+  the 16 sampled frames of its column falls on it, and its scale includes it only when one of the
+  8192 scanned frames does. A value beyond a scale that missed it is marked on the top or the bottom
+  row of its plot.
+- Every screen pixel of a plot computes the minimum and the maximum of its column again, with up to
+  17 samples of one to four texel reads each, so the cost of the shader grows with the area of the
+  toy on the screen.
+- A plot divides the frames of a range among the width of its rectangle in screen pixels, which is
+  not a whole number for the last range. When the right edge of the toy lies between the centers of
+  two screen pixels, the partial last column is not drawn, so up to one column of frames at the end
+  of the last range, the last frame included, is not shown.
+- The bytes are read after the guard has ended, while the toy holds only a reference to the object
+  of the buffer. A provider that replaces the storage of its bytes without the lock, such as
+  `File::Append` (see the TODO in `File::buffer_Impl::OnLock`), can free memory that the checksum
+  or a pending copy still reads.
+- The toy of a Samples Adapter shows at most 8 channels (`kMaxVisibleChannels`).
+- The rectangle of the last channel ends at the bottom of the toy, which lies between two rows of
+  screen pixels when the height of the toy is not a whole number of screen pixels. Depending on the
+  position of the toy, that rectangle then covers one row of screen pixels more or one row less than
+  its rounded height, so its bottom row is drawn twice or is missing.

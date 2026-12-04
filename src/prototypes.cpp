@@ -78,6 +78,7 @@ PrototypeLibrary::PrototypeLibrary() {
   index.Register<PrimitiveAdapter, HideInToolbar>(Buffer{});
   index.Register<BufferSlice, HideInToolbar>();
   index.Register<PictureAdapter, HideInToolbar>(Buffer{}, PictureFormat{});
+  index.Register<SamplesAdapter, HideInToolbar>(Buffer{}, SamplesFormat{});
   index.Register<ProgramLauncher, HideInToolbar>();
   index.Register<Process, HideInToolbar>();
   index.Register<MacroRecorder>();

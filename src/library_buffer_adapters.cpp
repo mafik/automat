@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "address_space.hpp"
 #include "animation.hpp"
 #include "casting.hpp"
 #include "deserializer.hpp"
@@ -315,6 +316,15 @@ Locked<Buffer> BufferSlice::buffer_Impl::OnLock(Span<char>& bytes) {
   Locked<Buffer> locked = target.table->lock(target, bytes);
   if (!locked) return {};
   AddressRange range = obj->GetRange();
+  if (AddressSpace space = AddressSpaceOf(target)) {
+    AddressSpace::Region run = space.table->find_lower_bound(space, range.begin);
+    bytes = {};
+    if (run.size == 0 || run.data == nullptr) return locked;
+    uint64_t begin = std::max(range.begin, run.remote_address);
+    uint64_t end = std::min(range.end, run.remote_address + run.size);
+    if (begin < end) bytes = Span<char>(run.data + (begin - run.remote_address), end - begin);
+    return locked;
+  }
   Size begin = std::min<Size>(range.begin, bytes.size());
   Size end = std::clamp<Size>(range.end, begin, bytes.size());
   bytes = bytes.subspan(begin, end - begin);

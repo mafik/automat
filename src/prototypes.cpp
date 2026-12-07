@@ -15,6 +15,7 @@
 #include "library_instruction_library.hpp"
 #include "library_key_presser.hpp"
 #include "library_macro_recorder.hpp"
+#include "library_memory_scanner.hpp"
 #include "library_mouse.hpp"
 #include "library_number.hpp"
 #include "library_primitive_adapter.hpp"
@@ -80,6 +81,7 @@ PrototypeLibrary::PrototypeLibrary() {
   index.Register<PictureAdapter, HideInToolbar>(Buffer{}, PictureFormat{});
   index.Register<SamplesAdapter, HideInToolbar>(Buffer{}, SamplesFormat{});
   index.Register<TextAdapter, HideInToolbar>(Buffer{}, TextFormat{});
+  index.Register<MemoryScanner, HideInToolbar>();
   index.Register<ProgramLauncher, HideInToolbar>();
   index.Register<Process, HideInToolbar>();
   index.Register<MacroRecorder>();

@@ -108,9 +108,14 @@ an empty binding when the index is 0. A reader asks it of the Buffer that it is 
 not of `guard.buffer`, because a provider that passes its lock on may have an address space of its
 own. With an address space, an address of the target is the byte at
 `region.data + (address - region.remote_address)`; without one, the addresses of an observer are
-offsets into the bytes. A region counts only where it lies inside `guard.bytes`, because a region
-that the target maps after `lock` can lie past the end of the bytes that `lock` returned, and a
-provider that narrows its bytes (the Cropped MemMeld) returns only a part of the local view.
+offsets into the bytes. The data of a region can lie outside `guard.bytes`: a region that the
+target maps after `lock` can lie past the end of the bytes that `lock` returned, and a provider
+that narrows its bytes (the Cropped MemMeld) returns only a part of the local view while its address
+space answers every resident run of its selection. Both lie in the local view of the MemMeld, which
+the object of the `Locked<Buffer>` that `lock` returned keeps allocated. The two readers of regions,
+the Buffer Slice and the Memory Scanner (`docs/parrots/Memory Scanner.md`), therefore use a region
+without a comparison with `guard.bytes`, and the code that reads the bytes catches faults (see
+"Memory of another process").
 
 `writable` of a region states whether the target can write that memory, and `writable` of the
 Buffer states whether its bytes may be written at all. A writer that has an address space tests
@@ -281,14 +286,20 @@ When the `scissors` chain does not reach a live `MemMeld`, `lock` returns an emp
 
 `library::BufferSlice` (src/library_buffer_adapters.hpp, src/library_buffer_adapters.cpp) exposes
 a part of the bytes of another Buffer: the Buffer that its argument `source` points to, cut to the
-offsets `[begin, end)` of its `range`. Its offsets are positions in the bytes of the source, so it
-slices flat buffers such as the Buffer of a File, of an Assembler, of a Register or of another
-Buffer Slice. The Cropped MemMeld selects by addresses of the target instead.
+range `[begin, end)` of its `range`. When the source has no `AddressSpace`, the range holds offsets
+into the bytes of the source, so the slice cuts flat buffers such as the Buffer of a File, of an
+Assembler, of a Register or of another Buffer Slice. When the source has an `AddressSpace` (a
+MemMeld or a Cropped MemMeld), the range holds addresses of the target, as the selection of a
+Cropped MemMeld does. The Memory Scanner (`docs/parrots/Memory Scanner.md`) makes its results from
+Buffer Slices of both kinds without code for either provider.
 
-- `lock` locks the source and narrows `bytes` to the part of the returned bytes that `range`
-  selects. A `range` that does not fit is clamped to the returned bytes: a `begin` at or past their
-  end gives no bytes, an `end` past their end is moved to their end, and an `end` below `begin`
-  gives no bytes. `lock` returns the `Locked<Buffer>` that the source returned, so the Buffer Slice
+- `lock` locks the source. Without an `AddressSpace` it narrows `bytes` to the part of the returned
+  bytes that `range` selects. A `range` that does not fit is clamped to the returned bytes: a
+  `begin` at or past their end gives no bytes, an `end` past their end is moved to their end, and
+  an `end` below `begin` gives no bytes. With an `AddressSpace` it asks `find_lower_bound` for the
+  start of the range and sets `bytes` to the part of the answered run that lies inside the range;
+  a run that is empty, has no data or starts at or after the end of the range gives no bytes. In
+  both cases `lock` returns the `Locked<Buffer>` that the source returned, so the Buffer Slice
   passes its lock on: `unlock` and `writable` are those of the buffer that holds the lock, and a
   write through a slice reaches that buffer together with the work that it does after a write. A
   slice of a slice adds the offsets of both. A slice without a source, or whose source locks
@@ -450,9 +461,11 @@ same bytes can show them differently, and the interface carries no state of any 
 - The Assembler's buffer has no monitor, so a Primitive Adapter connected to it ticks in every
   frame.
 - An observer that reads the bytes of a MemMeld without its `AddressSpace`, such as a Picture
-  Adapter, a Buffer Slice or a Primitive Adapter over a MemMeld or over a Cropped MemMeld whose
-  bytes are the whole local view, reads pages that are not resident, with the effects described in
-  "Memory of another process".
+  Adapter or a Primitive Adapter over a MemMeld or over a Cropped MemMeld whose bytes are the whole
+  local view, reads pages that are not resident, with the effects described in "Memory of another
+  process".
+- A Buffer Slice over a source with an `AddressSpace` shows only the first resident run at or above
+  the start of its range, also when further runs lie inside the range.
 - The toy of a Buffer Slice with more rows than one texture of 8 MiB holds shows three ranges of
   them, and a table with records longer than the largest texture side shows the first bytes of each
   record. A write to a byte that is not uploaded changes no texel and draws no red border.

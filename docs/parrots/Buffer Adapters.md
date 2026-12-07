@@ -22,10 +22,15 @@ or a Cropped MemMeld.
 An adapter reads the bytes of its buffer from offset 0 and selects no part of them. Selecting a part
 of the bytes is the task of the object that the adapter is connected to: a Buffer Slice
 (`library::BufferSlice`) selects offsets in the bytes of a flat buffer, such as the Buffer of a
-File, and a Cropped MemMeld (`library::MemMeld::Cropped`) selects addresses of another process. An
-adapter therefore has no range of its own, and the bytes of every adapter are selected in the same
-two ways. An adapter reads the bytes that `lock` returns as they are, without an `AddressSpace` and
-without a test of residency: a provider whose memory can be absent narrows its bytes itself
+File, or addresses of another process in a Buffer with an `AddressSpace`, such as a MemMeld, and a
+Cropped MemMeld (`library::MemMeld::Cropped`) selects addresses of another process. An adapter
+therefore has no range of its own, and the bytes of every adapter are selected in the same two
+ways. The Memory Scanner (`docs/parrots/Memory Scanner.md`) makes Picture Adapters, Samples
+Adapters and Text Adapters with a Buffer Slice in their `contents` for the pictures, the series of
+samples and the text that it finds, and Buffer Slices alone for the other parts: bytes with a
+`BufferHint::Kind`, and tables of records with the size of one record as `BufferHint::period`. An
+adapter reads the bytes that `lock` returns as they are, without an `AddressSpace` and without a
+test of residency: a provider whose memory can be absent narrows its bytes itself
 (`docs/parrots/Buffer.md`).
 
 `PictureAdapter` uses `PictureFormat` (src/memory_formats.hpp), which holds the pixel layout
@@ -682,9 +687,10 @@ for 192 KB and 0.92 ms for three ranges.
 - The gray border does not show memory that a target process cannot write, because an adapter does
   not use the `AddressSpace`.
 - The bytes of a MemMeld, and of a Cropped MemMeld whose selection is not one resident run from its
-  start, are the whole local view of the MemMeld. An adapter over such a buffer shows the start of
-  the local view instead of the selection, and it reads pages that are not resident
-  (`docs/parrots/Buffer.md`).
+  start, are the whole local view of the MemMeld. An adapter connected directly to such a buffer
+  shows the start of the local view instead of the selection, and it reads pages that are not
+  resident (`docs/parrots/Buffer.md`). A Buffer Slice between them gives the adapter one resident
+  run.
 - A toy whose object is gone is woken at every poll, because `Toy::Poll` wakes a toy whose owner
   expired, so a polled toy without its object is ticked in every frame although it reads nothing.
 - A toy over a buffer with a monitor does not repeat an incomplete upload before the monitor of the

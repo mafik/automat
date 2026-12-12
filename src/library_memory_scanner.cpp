@@ -5,21 +5,66 @@
 
 #include "library_memory_scanner.hpp"
 
+#include <include/core/SkBitmap.h>
+#include <include/core/SkBlurTypes.h>
+#include <include/core/SkCanvas.h>
+#include <include/core/SkColor.h>
+#include <include/core/SkImage.h>
+#include <include/core/SkM44.h>
+#include <include/core/SkMaskFilter.h>
+#include <include/core/SkPaint.h>
+#include <include/core/SkPath.h>
+#include <include/core/SkPathBuilder.h>
+#include <include/core/SkPathMeasure.h>
+#include <include/core/SkPathUtils.h>
+#include <include/core/SkVertices.h>
+#include <include/effects/SkGradient.h>
+#include <include/effects/SkImageFilters.h>
+#include <include/effects/SkRuntimeEffect.h>
+#include <include/pathops/SkPathOps.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <numbers>
+#include <ranges>
 #include <utility>
 
+#include "action.hpp"
 #include "address_space.hpp"
+#include "animation.hpp"
+#include "audio.hpp"
+#include "color.hpp"
+#include "drag_action.hpp"
+#include "drawing.hpp"
+#include "embedded.hpp"
 #include "error_recovery.hpp"
+#include "fn_ref.hpp"
+#include "global_resources.hpp"
 #include "library_buffer_adapters.hpp"
+#include "location.hpp"
+#include "log.hpp"
+#include "lp_layout.hpp"
+#include "math.hpp"
 #include "memory_formats.hpp"
 #include "memory_landmarks.hpp"
 #include "optional.hpp"
+#include "pointer.hpp"
+#include "random.hpp"
+#include "root_widget.hpp"
+#include "sincos.hpp"
+#include "span.hpp"
+#include "status.hpp"
+#include "textures.hpp"
+#include "toy.hpp"
+#include "units.hpp"
+#include "vk.hpp"
 
 namespace automat::library {
 
@@ -3218,6 +3263,1733 @@ void MemoryScanner::scan_Impl::OnRun() {
     s.last_scan_at = started_at;
     s.has_last_scan = true;
   }
+}
+
+namespace {
+
+constexpr time::Duration kScanInterval = 100ms;
+constexpr float kLayoutMoveSpeed = 0.12_m;
+constexpr float kLayoutResizeSpeed = 0.06_m;
+constexpr float kMinShiftSpan = 0.25_mm;
+constexpr float kCanvasCut = 0.86f;
+constexpr float kLensElevation = 5_mm;
+constexpr float kLiftDepth = 2_mm;
+constexpr float kLiftTime = 0.06f;
+constexpr float kLiftOutset = 2_mm;
+constexpr float kRefractionShift = 2_mm;
+constexpr float kMaxRefractionShift = 1_mm;
+constexpr float kWallRefractionShift = 0.5_mm;
+constexpr float kWallShiftReach = 0.2f;
+constexpr float kWaveLightEdge = 2_mm;
+constexpr float kJumpSpeed = 2_m;
+constexpr float kPictureWeight = 8;
+constexpr float kStructureWeight = 3;
+constexpr float kBytesWeight = 1;
+constexpr float kWeightPageBytes = 4096;
+
+constexpr SkColor4f kCutShadedTone = "#1d0805"_color4f;
+constexpr SkColor4f kCutLitTone = "#cf9a7c"_color4f;
+constexpr SkColor4f kDeepLine = "#1d0805"_color4f;
+constexpr SkColor4f kLitEdge = "#e3bfa6"_color4f;
+constexpr SkColor4f kKeyShadedTone = "#2e120d"_color4f;
+constexpr SkColor4f kKeyLitTone = "#a26a5a"_color4f;
+constexpr SkColor4f kLipHighlight = "#f3cdb6"_color4f;
+constexpr SkColor4f kLipHighlightCore = "#fbe6da"_color4f;
+constexpr SkColor4f kLipInnerHighlight = "#e9b9a2"_color4f;
+constexpr SkColor4f kLipTopRing = "#b56a48"_color4f;
+constexpr SkColor4f kGroove = "#2a0d09"_color4f;
+constexpr SkColor4f kMarkDark = "#2a0d09"_color4f;
+constexpr SkColor4f kMarkLight = "#c08a6e"_color4f;
+constexpr SkColor4f kRimHighlight = "#f4d6c8"_color4f;
+constexpr SkColor4f kWallHighlight = "#f6ddd0"_color4f;
+constexpr SkColor4f kWallHighlightCore = "#fff3ea"_color4f;
+constexpr SkColor4f kLipShadow = "#120706"_color4f;
+constexpr SkColor4f kWaterLineLight = "#f6e3d8"_color4f;
+constexpr SkColor4f kWaterLineDark = "#0d0504"_color4f;
+constexpr SkColor4f kDarkSpot = "#2a0d09"_color4f;
+
+constexpr float kBowlDiameter = 10_cm;
+constexpr float kBowlRadius = kBowlDiameter / 2;
+constexpr float kWaterRadius = 0.853f * kBowlRadius;
+constexpr float kCanvasRadius = 0.84f * kBowlRadius;
+constexpr float kCanvasCutHeight = kCanvasCut * kCanvasRadius;
+constexpr float kBowlDesignRadius = 10_cm;
+constexpr float kBowlDesignWaterRadius = kWaterRadius * (kBowlDesignRadius / kBowlRadius);
+constexpr float kBottomRadius = 50_mm;
+constexpr float kLipRadius = 86_mm;
+constexpr float kLipTopRadius = 87.5_mm;
+constexpr float kGrooveRadius = 89.2_mm;
+constexpr float kOrnamentRadius = 93.8_mm;
+constexpr float kRosetteRadius = 4.4_mm;
+constexpr float kPetalRadius = 3.9_mm;
+constexpr float kRosetteRingRadius = 4.15_mm;
+constexpr float kCrossSize = 4.5_mm;
+constexpr float kKeyLength = 90_mm;
+constexpr float kKeyGrooveWidth = 0.022f * kKeyLength;
+constexpr float kKeyStemHalfWidth = 0.0275f * kKeyLength;
+constexpr float kKeyStemBottom = 0.08f * kKeyLength;
+constexpr float kKeyBarTop = 0.605f * kKeyLength;
+constexpr Vec2 kKeyOffset = {-0.01f * kKeyLength, -0.515f * kKeyLength};
+constexpr int kRosetteCount = 12;
+constexpr int kToothCount = 192;
+constexpr float kWaterMagnification = 1.012f;
+constexpr float kSmallestCarvedKeyGroovePixels = 2.6f;
+constexpr float kLargestKeySilhouetteBowlPixels = 44;
+constexpr float kKeySilhouetteGrowthBowlPixels = 40;
+constexpr float kSmallestCarvedToothPixels = 5;
+constexpr float kSmallestCarvedRosettePixels = 7;
+
+const SinCos kLight = 135_deg;
+const SinCos kLightElevation = 41.5_deg;
+
+Rect BoundsInParent(const ui::Widget& widget) {
+  return widget.local_to_parent.asM33().mapRect(widget.CoarseBounds().rect);
+}
+
+struct Wave2D final {
+  static constexpr int kSize = 96;
+  static constexpr int kCells = kSize * kSize;
+  static constexpr float kRadius = kWaterRadius;
+  static constexpr float kCellSize = 2 * kRadius / (kSize - 2);
+  static constexpr float kWaveSpeed = 0.35_m;
+  static constexpr float kDampingHalfTime = 0.18f;
+  static constexpr float kViscosity = 1.5e-5f;
+  static constexpr float kCourant = 0.5f;
+  static constexpr float kStepTime = kCourant * kCellSize / kWaveSpeed;
+  static constexpr float kMaxDeltaTime = 1 / 30.f;
+  static constexpr float kGravity = 9.81_m;
+  static constexpr float kDipRadius = 4_mm;
+  static constexpr int kDipCells = 18;
+  static_assert(kDipCells * kCellSize >= 4 * kDipRadius);
+  static constexpr float kInverseVariance = 1 / (2 * kDipRadius * kDipRadius);
+  static constexpr float kDipAcceleration = 8_m;
+  static constexpr float kDipFullSpeed = 0.4_m;
+  static constexpr float kWaveTerm = kWaveSpeed * kWaveSpeed / (kCellSize * kCellSize);
+  static constexpr float kViscousTerm = kViscosity / (kCellSize * kCellSize);
+  static constexpr int kShareSamples = 16;
+  static constexpr float kMinShare = 0.5f;
+  static constexpr float kBowlFollowTime = 0.04f;
+  static constexpr float kMaxBowlAcceleration = 1.5_m;
+  static constexpr float kMaxRise = 2_mm;
+  static constexpr int kRiseEdgeCells = 3;
+  static constexpr float kSettledSlope = 0.003f;
+  static constexpr float kSettledBowlSpeed = 1_mm;
+
+  struct CircleGeometry {
+    float inside[kCells] = {};
+    float inside_count = 0;
+    float share[kCells] = {};
+    float face_right[kCells] = {};
+    float face_up[kCells] = {};
+    uint16_t nearest_inside[kCells] = {};
+  };
+
+  static constexpr Vec2 CellCenter(int i, int j) {
+    return Vec2(i + 0.5f - kSize / 2.f, j + 0.5f - kSize / 2.f) * kCellSize;
+  }
+
+  static const CircleGeometry& Geometry() {
+    static const CircleGeometry geometry = [] {
+      CircleGeometry g;
+      auto covered = [&](float x, float low, float high) {
+        if (fabsf(x) >= kRadius) return 0.f;
+        float half = sqrtf(kRadius * kRadius - x * x);
+        return std::max(0.f, std::min(high, half) - std::max(low, -half)) / kCellSize;
+      };
+      for (int j = 0; j < kSize; ++j) {
+        for (int i = 0; i < kSize; ++i) {
+          int c = j * kSize + i;
+          Vec2 center = CellCenter(i, j);
+          float area = 0;
+          for (int k = 0; k < kShareSamples; ++k) {
+            float x = center.x + ((k + 0.5f) / kShareSamples - 0.5f) * kCellSize;
+            area += covered(x, center.y - kCellSize / 2, center.y + kCellSize / 2);
+          }
+          area /= kShareSamples;
+          g.inside[c] = area > 0 ? 1 : 0;
+          g.inside_count += g.inside[c];
+          g.share[c] = std::max(area, kMinShare);
+          g.face_right[c] =
+              covered(center.x + kCellSize / 2, center.y - kCellSize / 2, center.y + kCellSize / 2);
+          g.face_up[c] =
+              covered(center.y + kCellSize / 2, center.x - kCellSize / 2, center.x + kCellSize / 2);
+        }
+      }
+      for (int j = 0; j < kSize; ++j) {
+        for (int i = 0; i < kSize; ++i) {
+          int c = j * kSize + i;
+          if (g.inside[c]) {
+            g.nearest_inside[c] = c;
+            continue;
+          }
+          Vec2 position = CellCenter(i, j);
+          float distance = Length(position);
+          for (float r = kRadius - kCellSize / 2; r > 0; r -= kCellSize / 2) {
+            Vec2 target = position * (r / distance);
+            int ti = std::clamp((int)floorf(target.x / kCellSize + kSize / 2.f), 0, kSize - 1);
+            int tj = std::clamp((int)floorf(target.y / kCellSize + kSize / 2.f), 0, kSize - 1);
+            int t = tj * kSize + ti;
+            if (g.inside[t]) {
+              g.nearest_inside[c] = t;
+              break;
+            }
+          }
+        }
+      }
+      return g;
+    }();
+    return geometry;
+  }
+
+  Vec2 pointer = {};
+  bool pointer_over = false;
+  Vec2 bowl_velocity = {};
+
+  Vec2 previous_pointer = {};
+  bool previous_pointer_over = false;
+  Vec2 previous_bowl_velocity = {};
+  Vec2 followed_bowl_velocity = {};
+  Vec2 tilt = {};
+  float unsimulated_time = 0;
+  bool settled = true;
+
+  float height[kCells] = {};
+  float wave_height[kCells] = {};
+  float velocity[kCells] = {};
+  float acceleration[kCells] = {};
+
+  void RaiseRect(Rect rect, float rise) {
+    const CircleGeometry& g = Geometry();
+    rise = std::clamp(rise, -kMaxRise, kMaxRise);
+    float edge = kRiseEdgeCells * kCellSize;
+    Vec2 center = rect.Center();
+    float corner = std::min(rect.Width(), rect.Height()) / 2;
+    Vec2 core = Vec2(rect.Width(), rect.Height()) * 0.5f - Vec2(corner, corner);
+    Rect reach = rect.Outset(edge);
+    int i0 = std::max(1, (int)floorf(reach.left / kCellSize + kSize / 2.f));
+    int i1 = std::min(kSize - 2, (int)floorf(reach.right / kCellSize + kSize / 2.f));
+    int j0 = std::max(1, (int)floorf(reach.bottom / kCellSize + kSize / 2.f));
+    int j1 = std::min(kSize - 2, (int)floorf(reach.top / kCellSize + kSize / 2.f));
+    for (int j = j0; j <= j1; ++j) {
+      for (int i = i0; i <= i1; ++i) {
+        int c = j * kSize + i;
+        Vec2 p = CellCenter(i, j) - center;
+        Vec2 outside(std::max(fabsf(p.x) - core.x, 0.f), std::max(fabsf(p.y) - core.y, 0.f));
+        float t = Saturate((Length(outside) - corner) / edge + 0.5f);
+        float w = 0.5f + 0.5f * cosf(kPi * t);
+        wave_height[c] += rise * w * g.inside[c];
+      }
+    }
+    settled = false;
+  }
+
+  animation::Progress Simulate(float delta_time) {
+    delta_time = std::min(delta_time, kMaxDeltaTime);
+    bool pointer_moved = pointer_over && previous_pointer_over && pointer != previous_pointer;
+    if (settled && !pointer_moved && bowl_velocity == followed_bowl_velocity) {
+      previous_pointer = pointer;
+      previous_pointer_over = pointer_over;
+      previous_bowl_velocity = bowl_velocity;
+      unsimulated_time = 0;
+      return {.value_changed = false, .settled = true};
+    }
+    const CircleGeometry& g = Geometry();
+    Vec2 dip_start = previous_pointer;
+    Vec2 dip_end = pointer;
+    float dip_strength = 0;
+    if (pointer_moved && delta_time > 0) {
+      float speed = Length(dip_end - dip_start) / delta_time;
+      dip_strength = kDipAcceleration * -expm1f(-speed / kDipFullSpeed);
+    }
+    Vec2 bowl_velocity_start = previous_bowl_velocity;
+    previous_pointer = pointer;
+    previous_pointer_over = pointer_over;
+    previous_bowl_velocity = bowl_velocity;
+
+    float earlier_time = unsimulated_time;
+    unsimulated_time += delta_time;
+    static const float kDampingFactor = exp2f(-kStepTime / kDampingHalfTime);
+    bool moved = false;
+    for (int k = 1; unsimulated_time >= kStepTime; ++k) {
+      unsimulated_time -= kStepTime;
+      moved = true;
+      float fraction = delta_time > 0 ? Saturate((k * kStepTime - earlier_time) / delta_time) : 1;
+      Vec2 tilt_change;
+      {  // Follow bowl_velocity
+        Vec2 target = bowl_velocity_start + (bowl_velocity - bowl_velocity_start) * fraction;
+        Vec2 velocity_before = followed_bowl_velocity;
+        animation::ExponentialApproach(target.x, kStepTime, kBowlFollowTime,
+                                       followed_bowl_velocity.x);
+        animation::ExponentialApproach(target.y, kStepTime, kBowlFollowTime,
+                                       followed_bowl_velocity.y);
+        Vec2 bowl_acceleration = LimitLength((followed_bowl_velocity - velocity_before) / kStepTime,
+                                             kMaxBowlAcceleration);
+        Vec2 new_tilt = bowl_acceleration * (-1 / kGravity);
+        tilt_change = new_tilt - tilt;
+        tilt = new_tilt;
+      }
+      for (int j = 1; j < kSize - 1; ++j) {
+        for (int i = 1; i < kSize - 1; ++i) {
+          int c = j * kSize + i;
+          float h = wave_height[c];
+          float v = velocity[c];
+          float left = g.face_right[c - 1], right = g.face_right[c];
+          float down = g.face_up[c - kSize], up = g.face_up[c];
+          float height_sum = left * (wave_height[c - 1] - h) + right * (wave_height[c + 1] - h) +
+                             down * (wave_height[c - kSize] - h) +
+                             up * (wave_height[c + kSize] - h);
+          float velocity_sum = left * (velocity[c - 1] - v) + right * (velocity[c + 1] - v) +
+                               down * (velocity[c - kSize] - v) + up * (velocity[c + kSize] - v);
+          acceleration[c] = (kWaveTerm * height_sum + kViscousTerm * velocity_sum) / g.share[c];
+        }
+      }
+      float dip_mean = 0;
+      if (dip_strength > 0) {
+        Vec2 dip = dip_start + (dip_end - dip_start) * fraction;
+        int ci = (int)floorf(dip.x / kCellSize + kSize / 2.f);
+        int cj = (int)floorf(dip.y / kCellSize + kSize / 2.f);
+        int i0 = std::max(1, ci - kDipCells), i1 = std::min(kSize - 2, ci + kDipCells);
+        int j0 = std::max(1, cj - kDipCells), j1 = std::min(kSize - 2, cj + kDipCells);
+        for (int j = j0; j <= j1; ++j) {
+          for (int i = i0; i <= i1; ++i) {
+            int c = j * kSize + i;
+            float r = LengthSquared(CellCenter(i, j) - dip) * kInverseVariance;
+            float push = dip_strength * expf(-r) * g.inside[c];
+            acceleration[c] -= push;
+            dip_mean -= push;
+          }
+        }
+        dip_mean /= g.inside_count;
+      }
+      for (int j = 1; j < kSize - 1; ++j) {
+        for (int i = 1; i < kSize - 1; ++i) {
+          int c = j * kSize + i;
+          velocity[c] = (velocity[c] + kStepTime * (acceleration[c] - dip_mean)) * kDampingFactor *
+                        g.inside[c];
+          wave_height[c] +=
+              kStepTime * velocity[c] - Dot(tilt_change, CellCenter(i, j)) * g.inside[c];
+        }
+      }
+    }
+    if (!moved) return {.value_changed = false, .settled = false};
+
+    for (int j = 0; j < kSize; ++j) {
+      for (int i = 0; i < kSize; ++i) {
+        int c = j * kSize + i;
+        height[c] = wave_height[g.nearest_inside[c]] + Dot(tilt, CellCenter(i, j));
+      }
+    }
+
+    float max_slope = 0;
+    float max_speed = 0;
+    for (int c = kSize; c < kCells - kSize; ++c) {
+      if (!g.inside[c]) continue;
+      if (g.inside[c + 1]) max_slope = std::max(max_slope, fabsf(height[c + 1] - height[c]));
+      if (g.inside[c + kSize]) {
+        max_slope = std::max(max_slope, fabsf(height[c + kSize] - height[c]));
+      }
+      max_speed = std::max(max_speed, fabsf(velocity[c]));
+    }
+    max_slope /= kCellSize;
+    max_speed /= kWaveSpeed;
+    if (!pointer_moved && max_slope < kSettledSlope && max_speed < kSettledSlope &&
+        Length(bowl_velocity - followed_bowl_velocity) < kSettledBowlSpeed) {
+      std::fill_n(height, kCells, 0);
+      std::fill_n(wave_height, kCells, 0);
+      std::fill_n(velocity, kCells, 0);
+      tilt = {};
+      followed_bowl_velocity = bowl_velocity;
+      unsimulated_time = 0;
+      settled = true;
+      return {.value_changed = true, .settled = true};
+    }
+    settled = false;
+    return {.value_changed = true, .settled = false};
+  }
+};
+
+struct MemoryScannerToy : ObjectToy, ui::PointerMoveCallback {
+  struct Child {
+    std::unique_ptr<ObjectToy> toy;
+    LPLayout::Handle handle;
+    Vec2 size;
+    bool dying = false;
+  };
+
+  struct Lift {
+    Rect rect;
+    float remaining_time;
+  };
+
+  struct Bowl : ui::Widget {
+    using Widget::Widget;
+
+    SkPath Shape() const override { return SkPath(); }
+    Optional<Rect> DrawBounds() const override { return Rect::MakeCircleR(kBowlDesignRadius); }
+    void Draw(SkCanvas& canvas) const override;
+  };
+
+  using ui::Widget::mortal_coil;
+
+  std::unique_ptr<Bowl> bowl;
+  std::unique_ptr<Wave2D> wave;
+  sk_sp<SkImage> slope_image;
+  Vec2 mean_slope;
+  Vec<Lift> lifts;
+  Optional<Vec2> pointer_position;
+  Vec2 window_position;
+  LPLayout layout;
+  Vec<Child> children;
+  Ptr<const MemoryScanner::Results> seen_results;
+  bool settled = true;
+  Linked<Buffer> seen_target;
+  AddressRange seen_range = {0, 0};
+  Vec<AddressRange> seen_regions;
+  Vec<AddressRange> regions;
+  bool regions_dirty = true;
+  time::SteadyPoint last_regions_check = time::kZeroSteady;
+  Linked<Buffer> observed_target;
+  uint32_t observed_target_monitor = 0;
+  uint32_t observed_buffer_monitor = 0;
+
+  MemoryScannerToy(ui::Widget* parent, MemoryScanner& scanner)
+      : ObjectToy(parent, scanner), bowl(std::make_unique<Bowl>(this)) {
+    layout.max_move_speed = kLayoutMoveSpeed;
+    layout.max_resize_speed = kLayoutResizeSpeed;
+    layout.SetCircleBoundary({0, 0}, kCanvasRadius, -kCanvasCutHeight, kCanvasCutHeight);
+    bowl->local_to_parent =
+        SkM44::Scale(kBowlRadius / kBowlDesignRadius, kBowlRadius / kBowlDesignRadius);
+    layers.OrderInside(bowl.get());
+  }
+
+  Wave2D& EnsureWave() {
+    if (!wave) wave = std::make_unique<Wave2D>();
+    return *wave;
+  }
+
+  RRect CoarseBounds() const override {
+    return RRect::MakeSimple(Rect::MakeCircleR(kBowlRadius), kBowlRadius);
+  }
+  SkPath Shape() const override { return SkPath::Circle(0, 0, kBowlRadius); }
+  SkPath SubtreeShape() const override { return shape; }
+
+  Vec2AndDir ArgStart(const Interface::Table& arg) override {
+    if (&arg == &MemoryScanner::memory_tbl) {
+      return Vec2AndDir{.pos = {0, -kBowlRadius}, .dir = -90_deg};
+    }
+    return ObjectToy::ArgStart(arg);
+  }
+
+  Vec<Child>::iterator FindChild(const ui::Widget& widget) {
+    return std::ranges::find_if(children,
+                                [&](const Child& child) { return child.toy.get() == &widget; });
+  }
+
+  void TransformUpdated(time::Timer& timer) override { WakeAnimationAt(timer.last); }
+
+  void PointerEnter(ui::Pointer& pointer) override { StartWatching(pointer); }
+
+  void PointerLeave(ui::Pointer& pointer) override {
+    StopWatching(pointer);
+    pointer_position.reset();
+    WakeAnimation();
+  }
+
+  void PointerMove(ui::Pointer& pointer, Vec2 position) override {
+    if (pointer.actions[static_cast<int>(ui::PointerButton::Left)]) {
+      pointer_position.reset();
+    } else {
+      pointer_position = position;
+    }
+    WakeAnimation();
+  }
+
+  void OnPoll(time::Timer& timer) override {
+    for (Child& child : children) {
+      if (!child.dying) child.toy->Poll(timer);
+    }
+    auto scanner = LockOwner<MemoryScanner>();
+    if (!scanner) return;
+    Locked<Buffer> buffer = scanner->memory->FindInterface();
+    Linked<Buffer> target(buffer);
+    uint32_t target_monitor =
+        buffer ? buffer.object_ptr->monitor.load(std::memory_order_relaxed) : 0;
+    uint32_t buffer_monitor = buffer && buffer.table->monitor
+                                  ? buffer.table->monitor(buffer)->load(std::memory_order_relaxed)
+                                  : 0;
+    if (target == observed_target && target_monitor == observed_target_monitor &&
+        buffer_monitor == observed_buffer_monitor) {
+      return;
+    }
+    observed_target = std::move(target);
+    observed_target_monitor = target_monitor;
+    observed_buffer_monitor = buffer_monitor;
+    regions_dirty = true;
+    WakeAnimationAt(timer.last);
+  }
+
+  Tock Tick(time::Timer& timer) override {
+    Tock tock;
+    auto scanner = LockOwner<MemoryScanner>();
+    if (!scanner) return tock;
+    Ptr<const MemoryScanner::Results> results;
+    {  // Shift the layout when the address range changes, and poll results while in the window
+      auto* root = Closest<ui::RootWidget>(*this);
+      bool visible =
+          root && SkIRect::Intersects(CoverBoundsInWindowPx(), root->CoverBoundsInWindowPx());
+      Locked<Buffer> target = scanner->memory->FindInterface();
+      bool range_changed = false;
+      AddressSpace space = target ? AddressSpaceOf(target) : AddressSpace();
+      Linked<Buffer> target_link(target);
+      bool target_changed = target_link != seen_target;
+      if (!space) {
+        seen_target = std::move(target_link);
+        seen_range = {0, 0};
+        seen_regions.clear();
+        regions_dirty = false;
+      } else if ((!root || visible) && (target_changed || regions_dirty ||
+                                        timer.now - last_regions_check >= kScanInterval)) {
+        regions_dirty = false;
+        last_regions_check = timer.now;
+        regions.clear();
+        for (uint64_t address = 0;;) {
+          AddressSpace::Region region = space.table->find_lower_bound(space, address);
+          uint64_t begin = std::max(region.remote_address, address);
+          uint64_t end = region.remote_address + region.size;
+          if (region.size == 0 || end <= begin) break;
+          regions.push_back({begin, end});
+          address = end;
+        }
+        AddressRange range = regions.empty()
+                                 ? AddressRange{0, 0}
+                                 : AddressRange{regions.front().begin, regions.back().end};
+        if (!target_changed && (range.begin != seen_range.begin || range.end != seen_range.end)) {
+          {  // Shift the layout to the new address range
+            auto MappedBytesBetween = [&](uint64_t from, uint64_t to) -> double {
+              uint64_t low = std::min(from, to), high = std::max(from, to);
+              bool inside = low >= seen_range.begin && high <= seen_range.end;
+              uint64_t sum = 0;
+              for (const AddressRange& region : inside ? seen_regions : regions) {
+                uint64_t begin = std::max(region.begin, low);
+                uint64_t end = std::min(region.end, high);
+                if (begin < end) sum += end - begin;
+              }
+              return from <= to ? double(sum) : -double(sum);
+            };
+            double bottom = -kCanvasCutHeight, height = 2 * kCanvasCutHeight;
+            double mapped = MappedBytesBetween(seen_range.begin, seen_range.end);
+            if (mapped > 0) {
+              layout.PlacePending();
+              auto HeightOf = [&](uint64_t address) -> double {
+                if (address <= seen_range.begin) {
+                  return bottom + height * MappedBytesBetween(seen_range.begin, address) / mapped;
+                }
+                if (address >= seen_range.end) {
+                  return bottom + height +
+                         height * MappedBytesBetween(seen_range.end, address) / mapped;
+                }
+                uint64_t low_address = seen_range.begin, high_address = seen_range.end;
+                double low_height = bottom, high_height = bottom + height;
+                for (Size i = 0; i < layout.Count(); ++i) {
+                  LPLayout::Handle handle = layout.HandleAt(i);
+                  uint64_t item_address = layout.GetYOrder(handle);
+                  if (layout.GetWeight(handle) == 0 || item_address < low_address) continue;
+                  if (item_address <= address) {
+                    low_address = item_address;
+                    low_height = layout.GetPlacement(handle).center.y;
+                  } else if (item_address < high_address) {
+                    high_address = item_address;
+                    high_height = layout.GetPlacement(handle).center.y;
+                    break;
+                  }
+                }
+                double span = MappedBytesBetween(low_address, high_address);
+                if (span == 0) return low_height;
+                return low_height +
+                       (high_height - low_height) * MappedBytesBetween(low_address, address) / span;
+              };
+              auto HalfWidth = [](float y) {
+                y = std::clamp(y, -kCanvasCutHeight, kCanvasCutHeight);
+                return std::sqrt(std::max(0.f, kCanvasRadius * kCanvasRadius - y * y));
+              };
+              double low = HeightOf(range.begin), high = HeightOf(range.end);
+              if (high - low >= kMinShiftSpan) {
+                for (Size i = 0; i < layout.Count(); ++i) {
+                  LPLayout::Handle handle = layout.HandleAt(i);
+                  LPLayout::Placement placement = layout.GetPlacement(handle);
+                  float old_y = placement.center.y;
+                  float new_y = bottom + height * (old_y - low) / (high - low);
+                  float k = std::min(1.f, HalfWidth(new_y) / HalfWidth(old_y));
+                  layout.SetPlacement(handle, Vec2(placement.center.x * k, new_y),
+                                      placement.scale * k);
+                }
+              }
+            }
+          }
+          range_changed = true;
+          settled = false;
+        }
+        seen_target = std::move(target_link);
+        seen_range = range;
+        std::swap(seen_regions, regions);
+      }
+      if (visible) {
+        results = scanner->PollResults(range_changed ? timer.now : timer.now - kScanInterval);
+        if (target && target.table->monitor == nullptr) {
+          tock.next_tick = std::min(tock.next_tick, timer.now + kScanInterval);
+        }
+      } else {
+        results = scanner->PollResults();
+      }
+    }
+    bool results_changed = results.Get() != seen_results.Get();
+    if (results_changed || !settled) {
+      bool animating = false;
+      {  // Follow the shapes of the living children
+        for (Child& child : children) {
+          if (child.dying) continue;
+          Vec2 size = child.toy->CoarseBounds().rect.Size();
+          if (size == child.size) continue;
+          layout.SetRect(child.handle, size);
+          child.size = size;
+        }
+      }
+      animating |= !layout.Step(timer.d).settled;
+      {  // Erase the dying children that shrank to scale 0
+        std::erase_if(children, [&](const Child& child) {
+          bool shrunk = child.dying && layout.GetPlacement(child.handle).scale == 0;
+          if (shrunk) layout.Remove(child.handle);
+          return shrunk;
+        });
+      }
+      if (results_changed) {
+        {  // Let the children of the adapters that left the results die
+          for (Child& child : children) {
+            if (child.dying) continue;
+            Object* shown = child.toy->owner.GetUnsafe();
+            if (std::ranges::any_of(results->adapters, [&](const Ptr<Object>& adapter) {
+                  return adapter.Get() == shown;
+                })) {
+              continue;
+            }
+            child.dying = true;
+            layout.SetWeight(child.handle, 0);
+            if (auto adapter = child.toy->LockOwner()) {
+              auto owners = adapter->Owners();
+              bool taken_out =
+                  !owners.empty() && std::ranges::none_of(owners, [&](const Ptr<Object>& owner) {
+                    return owner.Get() == scanner.Get();
+                  });
+              if (taken_out) {
+                lifts.push_back({.rect = BoundsInParent(*child.toy), .remaining_time = kLiftTime});
+              }
+            }
+          }
+        }
+        {  // Make the children of the new adapters
+          for (const Ptr<Object>& adapter : results->adapters) {
+            bool shown = std::ranges::any_of(children, [&](const Child& child) {
+              return !child.dying && child.toy->owner.GetUnsafe() == adapter.Get();
+            });
+            if (shown) continue;
+            BufferSlice* slice = dynamic_cast<BufferSlice*>(adapter.Get());
+            if (!slice) {
+              if (Container contents = adapter->Find<Container>()) {
+                contents.Each([&](Object& item) {
+                  slice = dynamic_cast<BufferSlice*>(&item);
+                  return slice ? LoopControl::Break : LoopControl::Continue;
+                });
+              }
+            }
+            AddressRange range = slice ? slice->GetRange() : AddressRange{0, 0};
+            float base = kBytesWeight;
+            if (dynamic_cast<PictureAdapter*>(adapter.Get())) {
+              base = kPictureWeight;
+            } else if (dynamic_cast<SamplesAdapter*>(adapter.Get()) ||
+                       dynamic_cast<TextAdapter*>(adapter.Get()) ||
+                       (slice && slice->GetHint().period > 0)) {
+              base = kStructureWeight;
+            }
+            float weight = base * std::log2(2 + float(range.end - range.begin) / kWeightPageBytes);
+            auto toy = adapter->MakeToy(this);
+            toy->shadow_elevation = kLensElevation;
+            layers.OrderAbove(toy.get(), bowl.get());
+            Vec2 size = toy->CoarseBounds().rect.Size();
+            LPLayout::Handle handle = layout.AddRect(size, range.begin, weight);
+            children.push_back({.toy = std::move(toy), .handle = handle, .size = size});
+          }
+          layout.PlacePending();
+        }
+      }
+      {  // Place the children
+        for (Child& child : children) {
+          LPLayout::Placement placement = layout.GetPlacement(child.handle);
+          Vec2 center = child.toy->CoarseBounds().rect.Center();
+          child.toy->local_to_parent = SkM44::Translate(placement.center.x, placement.center.y) *
+                                       SkM44::Scale(placement.scale, placement.scale) *
+                                       SkM44::Translate(-center.x, -center.y);
+          animating |= child.dying;
+        }
+      }
+      settled = !results_changed && !animating;
+      tock.draw = true;
+      tock.drawing |= !settled;
+    }
+    seen_results = std::move(results);
+    {  // Simulate the water
+      Vec2 position = local_to_window.mapPoint({0, 0});
+      for (auto& anchor : texture_anchors) {
+        auto* pointer = anchor.pointer.Get();
+        if (!pointer) continue;
+        position += pointer->pointer_position - Vec2(local_to_window.mapPoint(anchor.pos)) +
+                    Vec2(local_to_window.mapVector(anchor.warp_by));
+        tock.ing |= true;
+      }
+      SkMatrix window_to_local;
+      if (local_to_window.invert(&window_to_local)) {
+        Vec2 displacement = window_to_local.mapVector(position - window_position);
+        if (last_tick != time::SteadyPoint::min() && timer.d > 0 &&
+            Length(displacement) <= kJumpSpeed * timer.d) {
+          Vec2 velocity = displacement / (float)timer.d;
+          if (wave || velocity != Vec2()) EnsureWave().bowl_velocity = velocity;
+        }
+        bool over = false;
+        Vec2 local_pointer = {};
+        if (pointer_position) {
+          local_pointer = window_to_local.mapPoint(*pointer_position);
+          over = Length(local_pointer) < kWaterRadius;
+        }
+        if (wave || over) {
+          Wave2D& surface = EnsureWave();
+          surface.pointer = local_pointer;
+          surface.pointer_over = over;
+        }
+      } else if (wave) {
+        wave->pointer_over = false;
+      }
+      window_position = position;
+      for (Lift& lift : lifts) {
+        float time = std::min<float>(timer.d, lift.remaining_time);
+        EnsureWave().RaiseRect(lift.rect.Outset(kLiftOutset), -kLiftDepth * time / kLiftTime);
+        lift.remaining_time -= time;
+      }
+      std::erase_if(lifts, [](const Lift& lift) { return lift.remaining_time <= 0; });
+      tock.ing |= !lifts.empty();
+      if (wave) {
+        animation::Progress progress = wave->Simulate(timer.d);
+        if (progress.value_changed) {
+          if (progress.settled) {
+            slope_image = nullptr;
+            mean_slope = {};
+          } else {
+            {  // Upload slopes, curvature and relative height of the water
+              constexpr int n = Wave2D::kSize;
+              const auto& g = Wave2D::Geometry();
+              auto pixels = std::make_shared<Vec<_Float16>>(size_t(n) * n * 4);
+              const float* height = wave->height;
+              float mean_height = 0;
+              for (int c = 0; c < Wave2D::kCells; ++c) mean_height += height[c] * g.inside[c];
+              mean_height /= g.inside_count;
+              Vec2 slope_sum = {};
+              constexpr float kInvTwoCell = 1 / (2 * Wave2D::kCellSize);
+              constexpr float kInvCell2Mm = 1_mm / (Wave2D::kCellSize * Wave2D::kCellSize);
+              for (int j = 0; j < n; ++j) {
+                int down = std::max(j - 1, 0) * n, here = j * n, up = std::min(j + 1, n - 1) * n;
+                for (int i = 0; i < n; ++i) {
+                  int left = std::max(i - 1, 0), right = std::min(i + 1, n - 1);
+                  int c = here + i;
+                  float h = height[c];
+                  float dx = height[here + right] - height[here + left];
+                  float dy = height[up + i] - height[down + i];
+                  float laplacian = height[here + left] + height[here + right] + height[down + i] +
+                                    height[up + i] - 4 * h;
+                  _Float16* texel = pixels->data() + 4 * c;
+                  texel[0] = (_Float16)(dx * kInvTwoCell);
+                  texel[1] = (_Float16)(dy * kInvTwoCell);
+                  texel[2] = (_Float16)(laplacian * kInvCell2Mm);
+                  texel[3] = (_Float16)((h - mean_height) / 1_mm);
+                  if (j > 0 && j < n - 1 && i > 0 && i < n - 1) {
+                    slope_sum += Vec2(dx, dy) * g.inside[c];
+                  }
+                }
+              }
+              mean_slope = slope_sum * (kInvTwoCell / g.inside_count);
+              const vk::TextureUpload::Region region = {
+                  .row_length = n, .extent_w = n, .extent_h = n};
+              const vk::TextureUpload upload = {.color_type = kRGBA_F16_SkColorType,
+                                                .alpha_type = kUnpremul_SkAlphaType,
+                                                .width = n,
+                                                .height = n,
+                                                .regions = {&region, 1}};
+              sk_sp<SkImage> image;
+              Span<const char> bytes((const char*)pixels->data(),
+                                     pixels->size() * sizeof(_Float16));
+              UploadTextures(bytes, {&upload, 1}, {&image, 1}, [keep = pixels] {});
+              slope_image = std::move(image);
+            }
+          }
+        }
+        tock.drawing |= progress;
+      }
+    }
+    return tock;
+  }
+
+  void Draw(SkCanvas& canvas) const override {
+    BakeChildStack(canvas, *bowl);
+    canvas.save();
+    canvas.clipPath(SkPath::Circle(0, 0, kWaterRadius), true);
+    SkMatrix toy_to_device = canvas.getLocalToDeviceAs3x3();
+    float pixel = 1 / toy_to_device.mapRadius(1);
+    auto OpenWavesLayer = [&](bool ceramic) {
+      Status status;
+      static auto effect = resources::CompileShader(embedded::assets_water_surface_sksl, status);
+      if (!OK(status)) FATAL << status;
+      SkRect water_px = toy_to_device.mapRect(Rect::MakeCircleR(kWaterRadius));
+      water_px.roundOut(&water_px);
+      constexpr float kCell = Wave2D::kCellSize;
+      SkMatrix cell_to_toy =
+          SkMatrix::Translate(-Wave2D::kSize / 2.f * kCell, -Wave2D::kSize / 2.f * kCell);
+      cell_to_toy.preScale(kCell, kCell);
+      SkMatrix device_to_cell;
+      (void)SkMatrix::Concat(toy_to_device, cell_to_toy).invert(&device_to_cell);
+      SkRuntimeEffectBuilder builder(effect);
+      builder.child("iSlope") = slope_image->makeRawShader(
+          SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kLinear));
+      builder.uniform("iDeviceToCell") = device_to_cell;
+      builder.uniform("iLocalToDevice") = SkV4{toy_to_device.getScaleX(), toy_to_device.getSkewY(),
+                                               toy_to_device.getSkewX(), toy_to_device.getScaleY()};
+      builder.uniform("iMeanSlope") = SkV2{mean_slope.x, mean_slope.y};
+      builder.uniform("iShift") = kRefractionShift;
+      builder.uniform("iMaxShift") = kMaxRefractionShift / pixel;
+      builder.uniform("iWallMaxShift") = kWallRefractionShift / pixel;
+      builder.uniform("iWallShiftReach") = kWallShiftReach * kBowlRadius / pixel;
+      Vec2 center = toy_to_device.mapPoint({0, 0});
+      builder.uniform("iCenter") = SkV2{center.x, center.y};
+      builder.uniform("iRadius") = kWaterRadius / pixel;
+      builder.uniform("iEdge") = 1.5f * kCell / pixel;
+      builder.uniform("iLightEdge") = kWaveLightEdge / pixel;
+      builder.uniform("iMillimeter") = 1_mm / pixel;
+      builder.uniform("iCeramic") = ceramic ? 1.f : 0.f;
+      SkPaint paint;
+      paint.setImageFilter(
+          SkImageFilters::RuntimeShader(builder, kMaxRefractionShift / pixel, "iImage", nullptr));
+      canvas.save();
+      canvas.resetMatrix();
+      canvas.saveLayer(&water_px, &paint);
+      canvas.setMatrix(toy_to_device);
+    };
+    if (slope_image && wave) {
+      OpenWavesLayer(true);
+      BakeChildStack(canvas, *bowl);
+      canvas.restore();
+      canvas.restore();
+      OpenWavesLayer(false);
+    }
+    for (const Child& child : std::ranges::reverse_view(children)) {
+      if (BoundsInParent(*child.toy).Width() == 0) continue;
+      BakeChildStack(canvas, *child.toy);
+    }
+    if (slope_image && wave) {
+      canvas.restore();
+      canvas.restore();
+    }
+    canvas.restore();
+  }
+
+  Interface FindOption(ui::Pointer&, ui::ActionTrigger) override;
+};
+
+void MemoryScannerToy::Bowl::Draw(SkCanvas& canvas) const {
+  struct ToneStop {
+    float light;
+    SkColor4f color;
+  };
+  struct RimLight {
+    float radius;
+    float toward_light;
+    float side;
+    float away_from_light;
+  };
+  struct Carving {
+    sk_sp<SkVertices> triangles;
+    SkPath clip;
+    SkPath deep_lines;
+    SkPath lit_edges;
+  };
+  struct CarvingBuilder {
+    SkColor4f shaded;
+    SkColor4f lit;
+    Vec<SkPoint> points = {};
+    Vec<SkColor> colors = {};
+    SkPathBuilder clip = {};
+    SkPathBuilder deep_lines = {};
+    SkPathBuilder lit_edges = {};
+  };
+  struct DarkSpot {
+    Vec2 center;
+    float radius;
+    float alpha;
+  };
+  struct SoftArcParameters {
+    float radius;
+    float wobble;
+    float width;
+    float sigma;
+    SinCos middle;
+    SinCos half_width;
+    SkColor4f color;
+    float alpha_low;
+    float alpha_high;
+    float noise_length;
+    float seed;
+  };
+  struct SoftArc {
+    SkPath path;
+    SkPaint paint;
+    float width;
+  };
+  constexpr int kSweepGradientStops = 721;
+
+  static constexpr ToneStop kRimTones[] = {
+      {0.07f, "#1d0805"_color4f}, {0.14f, "#3a140e"_color4f}, {0.16f, "#45170e"_color4f},
+      {0.19f, "#4f1c12"_color4f}, {0.23f, "#5c2219"_color4f}, {0.26f, "#662a20"_color4f},
+      {0.27f, "#6a2a20"_color4f}, {0.31f, "#7a3226"_color4f}, {0.36f, "#8a3b2d"_color4f},
+      {0.48f, "#b5603f"_color4f}, {0.65f, "#cf9a7c"_color4f},
+  };
+  static constexpr ToneStop kInteriorTones[] = {
+      {0, "#1d0805"_color4f},
+      {1, "#7a3e33"_color4f},
+      {1.33f, "#b8684f"_color4f},
+  };
+  static constexpr RimLight kRimLight[] = {
+      {86.05_mm, 0.14f, 0.24f, 0.40f}, {86.7_mm, 0.15f, 0.27f, 0.44f},
+      {87.5_mm, 0.36f, 0.31f, 0.30f},  {88.4_mm, 0.48f, 0.27f, 0.14f},
+      {88.9_mm, 0.40f, 0.22f, 0.12f},  {89.2_mm, 0.10f, 0.10f, 0.10f},
+      {89.6_mm, 0.19f, 0.26f, 0.36f},  {94_mm, 0.27f, 0.26f, 0.27f},
+      {95.5_mm, 0.31f, 0.26f, 0.23f},  {97.5_mm, 0.36f, 0.26f, 0.16f},
+      {99_mm, 0.36f, 0.25f, 0.15f},    {99.7_mm, 0.42f, 0.22f, 0.10f},
+      {100_mm, 0.30f, 0.18f, 0.08f},
+  };
+  static const Vec2 light_direction = Vec2::Polar(kLight, 1);
+  static const Vec3 light_vector =
+      Vec3(Vec2::Polar(kLight, (float)kLightElevation.cos), (float)kLightElevation.sin);
+
+  auto PixelsPerMetre = [&] { return canvas.getTotalMatrix().mapRadius(1); };
+
+  auto SetVisibleStroke = [&](SkPaint& paint, float width) {
+    float metres_per_pixel = 1 / PixelsPerMetre();
+    if (width < metres_per_pixel) {
+      paint.setAlphaf(paint.getAlphaf() * width / metres_per_pixel);
+      width = metres_per_pixel;
+    }
+    paint.setStrokeWidth(width);
+  };
+
+  auto DrawWithAlpha = [&](float alpha, FnRef<void()> draw) {
+    if (alpha <= 0) return;
+    if (alpha < 1) {
+      Rect bounds = Rect::MakeCircleR(kBowlDesignRadius);
+      canvas.saveLayerAlphaf(&bounds.sk, alpha);
+    }
+    draw();
+    if (alpha < 1) {
+      canvas.restore();
+    }
+  };
+
+  auto Noise = [](float x, float y) {
+    auto Hash = [](int32_t ix, int32_t iy) {
+      uint32_t h = (uint32_t)ix * 374761393u + (uint32_t)iy * 668265263u;
+      h = (h ^ (h >> 13)) * 1274126177u;
+      return (float)((h ^ (h >> 16)) & 0xffff) / 65535.f;
+    };
+    float fx = floorf(x);
+    float fy = floorf(y);
+    float tx = x - fx;
+    float ty = y - fy;
+    tx = tx * tx * (3 - 2 * tx);
+    ty = ty * ty * (3 - 2 * ty);
+    int32_t ix = (int32_t)fx;
+    int32_t iy = (int32_t)fy;
+    float a = std::lerp(Hash(ix, iy), Hash(ix + 1, iy), tx);
+    float b = std::lerp(Hash(ix, iy + 1), Hash(ix + 1, iy + 1), tx);
+    return std::lerp(a, b, ty);
+  };
+
+  auto ToneAt = [](Span<const ToneStop> tones, float light) -> SkColor4f {
+    if (light <= tones.front().light) return tones.front().color;
+    for (int i = 1; i < (int)tones.size(); ++i) {
+      if (light <= tones[i].light) {
+        float t = (light - tones[i - 1].light) / (tones[i].light - tones[i - 1].light);
+        SkColor4f a = tones[i - 1].color;
+        SkColor4f b = tones[i].color;
+        return {std::lerp(a.fR, b.fR, t), std::lerp(a.fG, b.fG, t), std::lerp(a.fB, b.fB, t), 1};
+      }
+    }
+    return tones.back().color;
+  };
+
+  auto SurfaceTone = [&](float r, float facing) {
+    if (r < kLipRadius) {
+      float t = std::clamp((r - kBottomRadius) / (kLipRadius - kBottomRadius), 0.f, 1.f);
+      SinCos slope =
+          r < kBottomRadius ? 6_deg * (r / kBottomRadius) : 6_deg + 54_deg * (t * t * (3 - 2 * t));
+      float distance_from_dark_ring = std::max({0.f, 58_mm - r, r - 61_mm});
+      float light =
+          0.25f + 0.75f * std::max(0.f, (float)slope.cos - (float)slope.sin * facing) -
+          0.1f * expf(-distance_from_dark_ring * distance_from_dark_ring / (2 * 1_mm * 1_mm));
+      return ToneAt(kInteriorTones, light);
+    }
+    constexpr int n = std::size(kRimLight);
+    int i = 0;
+    while (i + 2 < n && kRimLight[i + 1].radius < r) {
+      ++i;
+    }
+    float r0 = kRimLight[i].radius;
+    float h = kRimLight[i + 1].radius - r0;
+    float t = std::clamp((r - r0) / h, 0.f, 1.f);
+    auto Channel = [&](float RimLight::* field) {
+      auto Secant = [&](int k) {
+        return (kRimLight[k + 1].*field - kRimLight[k].*field) /
+               (kRimLight[k + 1].radius - kRimLight[k].radius);
+      };
+      auto Tangent = [&](int k) {
+        if (k == 0) return Secant(0);
+        if (k == n - 1) return Secant(n - 2);
+        float a = Secant(k - 1);
+        float b = Secant(k);
+        return a * b <= 0 ? 0.f : 2 * a * b / (a + b);
+      };
+      float t2 = t * t;
+      float t3 = t2 * t;
+      return (2 * t3 - 3 * t2 + 1) * kRimLight[i].*field + (t3 - 2 * t2 + t) * h * Tangent(i) +
+             (-2 * t3 + 3 * t2) * kRimLight[i + 1].*field + (t3 - t2) * h * Tangent(i + 1);
+    };
+    float side = Channel(&RimLight::side);
+    float light = facing >= 0 ? std::lerp(side, Channel(&RimLight::toward_light), facing)
+                              : std::lerp(side, Channel(&RimLight::away_from_light), -facing);
+    return ToneAt(kRimTones, light);
+  };
+
+  auto AddPolygon = [&](CarvingBuilder& builder, Span<const Vec3> outline,
+                        Span<const Vec3> triangles, float depth) {
+    Vec3 normal;
+    Vec2 centroid;
+    for (int i = 0; i < (int)outline.size(); ++i) {
+      Vec3 a = outline[i];
+      Vec3 b = outline[(i + 1) % outline.size()];
+      normal.x += (a.y - b.y) * (a.z + b.z);
+      normal.y += (a.z - b.z) * (a.x + b.x);
+      normal.z += (a.x - b.x) * (a.y + b.y);
+      centroid += Vec2(a.x, a.y) / (float)outline.size();
+    }
+    normal = normal / Length(normal);
+    if (normal.z < 0) {
+      normal = normal * -1;
+    }
+    float r = Length(centroid);
+    float facing = r > 0 ? Dot(centroid / r, light_direction) : 0;
+    SkColor4f surface = SurfaceTone(r, facing);
+    float brightness = Dot(normal, light_vector);
+    SkColor4f tone =
+        brightness <= light_vector.z
+            ? color::MixColors(builder.shaded, surface, std::max(0.f, brightness) / light_vector.z)
+            : color::MixColors(surface, builder.lit,
+                               (brightness - light_vector.z) / (1 - light_vector.z));
+    for (Vec3 corner : triangles) {
+      float k = 1 - 0.2f * std::clamp(-corner.z / depth, 0.f, 1.f);
+      builder.points.push_back({corner.x, corner.y});
+      builder.colors.push_back(SkColor4f{tone.fR * k, tone.fG * k, tone.fB * k, 1}.toSkColor());
+    }
+    if (brightness > light_vector.z) {
+      for (int i = 0; i < (int)outline.size(); ++i) {
+        Vec3 a = outline[i];
+        Vec3 b = outline[(i + 1) % outline.size()];
+        if (a.z == 0 && b.z == 0) {
+          builder.lit_edges.moveTo(a.x, a.y).lineTo(b.x, b.y);
+        }
+      }
+    }
+  };
+
+  auto AddPyramid = [&](CarvingBuilder& builder, Span<const Vec2> corners, float depth) {
+    Vec2 apex;
+    for (Vec2 corner : corners) {
+      apex += corner / (float)corners.size();
+    }
+    for (int i = 0; i < (int)corners.size(); ++i) {
+      Vec3 triangle[] = {Vec3(corners[i], 0), Vec3(corners[(i + 1) % corners.size()], 0),
+                         Vec3(apex, -depth)};
+      AddPolygon(builder, triangle, triangle, depth);
+      builder.deep_lines.moveTo(apex).lineTo(corners[i]);
+    }
+    builder.clip.addPolygon({&corners[0].sk, corners.size()}, true);
+  };
+
+  auto AddGrooveAlong = [&](CarvingBuilder& builder, Span<const Vec2> line, float width,
+                            float depth) {
+    int n = line.size();
+    Vec<Vec2> miters(n);
+    for (int i = 0; i < n; ++i) {
+      Vec2 before = Normalize(line[i] - line[(i + n - 1) % n]);
+      Vec2 after = Normalize(line[(i + 1) % n] - line[i]);
+      Vec2 normal = Normalize(Rotate90DegreesCounterClockwise(before + after));
+      float along = std::max(0.5f, Dot(normal, Rotate90DegreesCounterClockwise(after)));
+      miters[i] = normal * (width / 2 / along);
+    }
+    for (int i = 0; i < n; ++i) {
+      int j = (i + 1) % n;
+      Vec3 left[] = {Vec3(line[i] + miters[i], 0), Vec3(line[j] + miters[j], 0),
+                     Vec3(line[j], -depth), Vec3(line[i], -depth)};
+      Vec3 left_triangles[] = {left[0], left[1], left[2], left[0], left[2], left[3]};
+      AddPolygon(builder, left, left_triangles, depth);
+      Vec3 right[] = {Vec3(line[i], -depth), Vec3(line[j], -depth), Vec3(line[j] - miters[j], 0),
+                      Vec3(line[i] - miters[i], 0)};
+      Vec3 right_triangles[] = {right[0], right[1], right[2], right[0], right[2], right[3]};
+      AddPolygon(builder, right, right_triangles, depth);
+    }
+    SkPathBuilder center_line_mm;
+    center_line_mm.moveTo(line[0] / 1_mm);
+    for (int i = 1; i < n; ++i) {
+      center_line_mm.lineTo(line[i] / 1_mm);
+    }
+    center_line_mm.close();
+    SkPath center_mm = center_line_mm.detach();
+    builder.deep_lines.addPath(center_mm.makeTransform(SkMatrix::Scale(1_mm, 1_mm)));
+    SkPaint stroke;
+    stroke.setStyle(SkPaint::kStroke_Style);
+    stroke.setStrokeJoin(SkPaint::kMiter_Join);
+    stroke.setStrokeWidth(width / 1_mm);
+    SkPath groove_mm;
+    Simplify(skpathutils::FillPathWithPaint(center_mm, stroke), &groove_mm);
+    builder.clip.addPath(groove_mm.makeTransform(SkMatrix::Scale(1_mm, 1_mm)));
+  };
+
+  auto MakeCarving = [](CarvingBuilder& builder) {
+    return Carving{
+        .triangles = SkVertices::MakeCopy(SkVertices::kTriangles_VertexMode, builder.points.size(),
+                                          builder.points.data(), nullptr, builder.colors.data()),
+        .clip = builder.clip.detach(),
+        .deep_lines = builder.deep_lines.detach(),
+        .lit_edges = builder.lit_edges.detach()};
+  };
+
+  auto DrawCarving = [&](const Carving& carving) {
+    canvas.save();
+    canvas.clipPath(carving.clip, true);
+    canvas.drawVertices(carving.triangles, SkBlendMode::kDst, SkPaint());
+    canvas.restore();
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeCap(SkPaint::kRound_Cap);
+    paint.setColor4f(kDeepLine);
+    SetVisibleStroke(paint, 0.15_mm);
+    canvas.drawPath(carving.deep_lines, paint);
+    paint.setColor4f(kLitEdge.withAlpha(0.7f));
+    SetVisibleStroke(paint, 0.1_mm);
+    canvas.drawPath(carving.lit_edges, paint);
+  };
+
+  auto MakeDarkSpots = [](float r_min, float r_max, int count, uint32_t seed) {
+    XorShift32 random{.state = U32(SplitMix64(seed).Next() | 1)};
+    Vec<DarkSpot> spots;
+    for (int i = 0; i < count; ++i) {
+      float r = sqrtf(random.RollFloat(r_min * r_min, r_max * r_max));
+      Vec2 center = Vec2::Polar(SinCos::FromDegrees(random.RollFloat(0, 360)), r);
+      float radius = random.RollFloat(0.125_mm, 0.25_mm);
+      float alpha = random.RollFloat(0.35f, 0.6f);
+      spots.push_back({center, radius, alpha});
+    }
+    return spots;
+  };
+
+  auto DrawDarkSpots = [&](Span<const DarkSpot> spots) {
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    float metres_per_pixel = 1 / PixelsPerMetre();
+    for (const DarkSpot& spot : spots) {
+      float radius = spot.radius;
+      float alpha = spot.alpha;
+      if (radius < metres_per_pixel / 2) {
+        alpha *= radius * 2 / metres_per_pixel;
+        radius = metres_per_pixel / 2;
+      }
+      paint.setColor4f(kDarkSpot.withAlpha(alpha));
+      canvas.drawCircle(spot.center, radius, paint);
+    }
+  };
+
+  auto MakeSoftArc = [&](const SoftArcParameters& arc) {
+    float middle_degrees = arc.middle.ToDegreesPositive();
+    float half_degrees = arc.half_width.ToDegrees();
+    SkColor4f colors[kSweepGradientStops];
+    for (int k = 0; k < kSweepGradientStops; ++k) {
+      float degrees = 360.f * k / (kSweepGradientStops - 1);
+      Vec2 p = Vec2::Polar(SinCos::FromDegrees(degrees), arc.radius);
+      float window = fabsf(degrees - middle_degrees) < half_degrees
+                         ? (float)(90_deg * ((degrees - middle_degrees) / half_degrees)).cos
+                         : 0;
+      float noise = Noise(p.x / arc.noise_length + arc.seed, p.y / arc.noise_length);
+      colors[k] = arc.color.withAlpha(
+          arc.color.fA * window *
+          std::clamp(std::lerp(arc.alpha_low, arc.alpha_high, noise), 0.f, 1.f));
+    }
+    int first = (int)roundf((middle_degrees - half_degrees) / 360 * (kSweepGradientStops - 1));
+    int last = (int)roundf((middle_degrees + half_degrees) / 360 * (kSweepGradientStops - 1));
+    SkPathBuilder path;
+    for (int k = first; k <= last; ++k) {
+      SinCos angle = SinCos::FromDegrees(360.f * k / (kSweepGradientStops - 1));
+      Vec2 p = Vec2::Polar(angle, arc.radius);
+      float noise = Noise(p.x / arc.noise_length, p.y / arc.noise_length + arc.seed);
+      Vec2 q = Vec2::Polar(angle, arc.radius + arc.wobble * (2 * noise - 1));
+      if (k == first) {
+        path.moveTo(q);
+      } else {
+        path.lineTo(q);
+      }
+    }
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeCap(SkPaint::kRound_Cap);
+    paint.setShader(SkShaders::SweepGradient(
+        {0, 0}, SkGradient{SkGradient::Colors{colors, SkTileMode::kClamp}, {}}));
+    if (arc.sigma > 0) {
+      paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, arc.sigma));
+    }
+    return SoftArc{.path = path.detach(), .paint = paint, .width = arc.width};
+  };
+
+  auto DrawSoftArc = [&](const SoftArc& arc) {
+    SkPaint paint = arc.paint;
+    SetVisibleStroke(paint, arc.width);
+    canvas.drawPath(arc.path, paint);
+  };
+
+  auto OrnamentAngle = [](float j) {
+    return 90_deg + SinCos::FromDegrees(360.f * j / kRosetteCount);
+  };
+
+  static RasterPatch glaze_patch;
+  auto DrawGlaze = [&] {
+    glaze_patch.DrawCached(
+        canvas, Rect::MakeCircleR(kBowlDesignRadius), {1024, 1024}, [&](SkCanvas& patch_canvas) {
+          {  // Glaze
+            constexpr int kRadii = 1024;
+            constexpr int kFacings = 17;
+            SkBitmap tones;
+            tones.allocPixels(
+                SkImageInfo::Make(kRadii, kFacings, kRGBA_F16_SkColorType, kPremul_SkAlphaType));
+            for (int y = 0; y < kFacings; ++y) {
+              for (int x = 0; x < kRadii; ++x) {
+                tones.erase(
+                    SurfaceTone(kBowlDesignRadius * x / (kRadii - 1), 2.f * y / (kFacings - 1) - 1),
+                    SkIRect::MakeXYWH(x, y, 1, 1));
+              }
+            }
+            SkMatrix radius_and_facing =
+                SkMatrix::Translate(-0.5f, -0.5f)
+                    .postScale(kBowlDesignRadius / (kRadii - 1), 2.f / (kFacings - 1))
+                    .postTranslate(0, -1);
+            Status status;
+            auto effect = resources::CompileShader(embedded::assets_bowl_glaze_sksl, status);
+            if (!OK(status)) FATAL << status;
+            SkRuntimeEffectBuilder builder(effect);
+            builder.child("iTones") = tones.asImage()->makeShader(
+                SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kLinear),
+                &radius_and_facing);
+            builder.uniform("iLight") = SkV2{light_direction.x, light_direction.y};
+            builder.uniform("iRimHighlight") =
+                SkV3{kRimHighlight.fR, kRimHighlight.fG, kRimHighlight.fB};
+            builder.uniform("iWallHighlight") =
+                SkV3{kWallHighlight.fR, kWallHighlight.fG, kWallHighlight.fB};
+            builder.uniform("iWallHighlightCore") =
+                SkV3{kWallHighlightCore.fR, kWallHighlightCore.fG, kWallHighlightCore.fB};
+            SkPaint paint;
+            paint.setShader(builder.makeShader());
+            patch_canvas.drawPaint(paint);
+          }
+          patch_canvas.save();
+          patch_canvas.clipPath(SkPath::Circle(0, 0, kLipRadius), true);
+          {  // Dark ring under the lip
+            SkColor4f colors[] = {kLipShadow.withAlpha(0), kLipShadow.withAlpha(0.25f)};
+            float positions[] = {82_mm / kLipRadius, 1};
+            SkPaint paint;
+            paint.setShader(SkShaders::RadialGradient(
+                {0, 0}, kLipRadius,
+                SkGradient{SkGradient::Colors{colors, positions, SkTileMode::kClamp}, {}}));
+            patch_canvas.drawCircle(0, 0, kLipRadius, paint);
+          }
+          {  // Shadow of the lip
+            Vec2 center = Vec2::Polar(kLight.Opposite(), 33_mm);
+            SkPathBuilder shadow;
+            shadow.setFillType(SkPathFillType::kEvenOdd);
+            shadow.addRect(Rect::MakeCircleR(2 * kBowlDesignRadius));
+            shadow.addCircle(center.x, center.y, kLipRadius);
+            SkPaint paint;
+            paint.setAntiAlias(true);
+            paint.setColor4f(kLipShadow.withAlpha(0.6f));
+            paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 3.5_mm));
+            patch_canvas.drawPath(shadow.detach(), paint);
+          }
+          patch_canvas.restore();
+          return SkPath::Circle(0, 0, kBowlDesignRadius);
+        });
+  };
+
+  float pixels_per_metre = PixelsPerMetre();
+  {  // Bottom and wall under the water
+    float key_groove_pixels = kKeyGrooveWidth * pixels_per_metre;
+    float bowl_pixels = kBowlDesignRadius * pixels_per_metre;
+    float key_carving_alpha =
+        std::clamp((key_groove_pixels - kSmallestCarvedKeyGroovePixels) / 0.4f, 0.f, 1.f);
+    float key_silhouette_alpha =
+        std::clamp((kLargestKeySilhouetteBowlPixels - bowl_pixels) / 8, 0.f, 1.f);
+    float key_line_alpha = 1 - key_carving_alpha - key_silhouette_alpha;
+    canvas.save();
+    canvas.clipPath(SkPath::Circle(0, 0, kBowlDesignWaterRadius + 0.3_mm), true);
+    canvas.scale(kWaterMagnification, kWaterMagnification);
+    DrawGlaze();
+    static const Vec<DarkSpot> spots_under_water =
+        MakeDarkSpots(0, kBowlDesignWaterRadius, 118, 17);
+    DrawDarkSpots(spots_under_water);
+    {  // Key
+      struct KeyPaths {
+        SkPath outline;
+        Vec<Vec<Vec2>> contours;
+      };
+      static const KeyPaths key = [] {
+        constexpr float L = kKeyLength;
+        SkPath shape;
+        auto Add = [&](const SkPath& part, SkPathOp op) { Op(shape, part, op, &shape); };
+        Vec2 bow_center = {0, 0.80f * L};
+        shape = SkPath::Circle(bow_center.x, bow_center.y, 0.135f * L);
+        for (int k = 0; k < 6; ++k) {
+          Vec2 lobe = bow_center + Vec2::Polar(90_deg + 60_deg * k, 0.135f * L);
+          Add(SkPath::Circle(lobe.x, lobe.y, 0.045f * L), kUnion_SkPathOp);
+        }
+        Add(SkPath::Rect(Rect{-0.06f * L, 0.555f * L, 0.06f * L, kKeyBarTop}), kUnion_SkPathOp);
+        Add(SkPath::Rect(Rect{-kKeyStemHalfWidth, kKeyStemBottom, kKeyStemHalfWidth, 0.68f * L}),
+            kUnion_SkPathOp);
+        Add(SkPath::Circle(0, kKeyStemBottom, kKeyStemHalfWidth), kUnion_SkPathOp);
+        Add(SkPath::Rect(Rect{0.02f * L, 0.10f * L, 0.20f * L, 0.26f * L}), kUnion_SkPathOp);
+        Add(SkPath::Circle(bow_center.x, bow_center.y, 0.10f * L), kDifference_SkPathOp);
+        Add(SkPath::Rect(Rect{0.10f * L, 0.155f * L, 0.21f * L, 0.205f * L}), kDifference_SkPathOp);
+        Add(SkPath::Rect(Rect{0.16f * L, 0.09f * L, 0.21f * L, 0.13f * L}), kDifference_SkPathOp);
+        KeyPaths paths{.outline = shape.makeOffset(kKeyOffset.x, kKeyOffset.y)};
+        SkPathMeasure measure(paths.outline, true);
+        do {
+          float length = measure.getLength();
+          int count = std::max(8, (int)ceilf(length / 0.25_mm));
+          Vec<Vec2> points;
+          for (int i = 0; i < count; ++i) {
+            SkPoint p;
+            (void)measure.getPosTan(length * i / count, &p, nullptr);
+            if (points.size() >= 2) {
+              Vec2 a = Normalize(points.back() - points[points.size() - 2]);
+              Vec2 b = Normalize(Vec2(p) - points.back());
+              if (fabsf(Cross(a, b)) < 0.002f && Dot(a, b) > 0) {
+                points.back() = p;
+                continue;
+              }
+            }
+            if (points.empty() || Length(Vec2(p) - points.back()) > 0.05_mm) {
+              points.push_back(p);
+            }
+          }
+          paths.contours.push_back(std::move(points));
+        } while (measure.nextContour());
+        return paths;
+      }();
+      DrawWithAlpha(key_carving_alpha, [&] {
+        static const Carving key_carving = [&] {
+          CarvingBuilder builder{.shaded = kKeyShadedTone, .lit = kKeyLitTone};
+          for (const Vec<Vec2>& contour : key.contours) {
+            AddGrooveAlong(builder, contour, kKeyGrooveWidth, 0.75_mm);
+          }
+          return MakeCarving(builder);
+        }();
+        SkPaint key_shade;
+        key_shade.setAntiAlias(true);
+        key_shade.setColor4f(SkColors::kBlack.withAlpha(0.12f));
+        canvas.drawPath(key.outline, key_shade);
+        DrawCarving(key_carving);
+      });
+      DrawWithAlpha(key_line_alpha, [&] {
+        SkPaint paint;
+        paint.setAntiAlias(true);
+        paint.setStyle(SkPaint::kStroke_Style);
+        paint.setStrokeJoin(SkPaint::kRound_Join);
+        paint.setColor4f(kKeyLitTone.withAlpha(0.5f));
+        SetVisibleStroke(paint, 0.8f / pixels_per_metre);
+        Vec2 shift = Vec2::Polar(kLight.Opposite(), kKeyGrooveWidth / 2 + 0.4f / pixels_per_metre);
+        canvas.drawPath(key.outline.makeOffset(shift.x, shift.y), paint);
+        paint.setColor4f(kKeyShadedTone);
+        SetVisibleStroke(paint, kKeyGrooveWidth);
+        canvas.drawPath(key.outline, paint);
+      });
+      DrawWithAlpha(key_silhouette_alpha, [&] {
+        float length =
+            std::lerp(kKeyLength, 1.1f * kBowlDesignRadius,
+                      std::clamp((kKeySilhouetteGrowthBowlPixels - bowl_pixels) / 13, 0.f, 1.f));
+        canvas.save();
+        canvas.scale(length / kKeyLength, length / kKeyLength);
+        SkPaint paint;
+        paint.setAntiAlias(true);
+        paint.setColor4f(kKeyShadedTone.withAlpha(0.85f));
+        canvas.drawPath(key.outline, paint);
+        float stem = 1.5f / PixelsPerMetre();
+        if (stem > 2 * kKeyStemHalfWidth) {
+          paint.setStyle(SkPaint::kStroke_Style);
+          paint.setStrokeWidth(stem);
+          canvas.drawLine(kKeyOffset + Vec2(0, kKeyStemBottom), kKeyOffset + Vec2(0, kKeyBarTop),
+                          paint);
+        }
+        canvas.restore();
+      });
+    }
+    canvas.restore();
+  }
+  {  // Rim
+    canvas.save();
+    canvas.clipPath(SkPath::Circle(0, 0, kBowlDesignWaterRadius), SkClipOp::kDifference, true);
+    DrawGlaze();
+    canvas.restore();
+    static const Vec<DarkSpot> spots_on_rim =
+        MakeDarkSpots(kBowlDesignWaterRadius, kBowlDesignRadius - 0.5_mm, 42, 5);
+    DrawDarkSpots(spots_on_rim);
+  }
+  {  // Lip
+    static const SkPath lip_top_ring = [&] {
+      constexpr int kPoints = 720;
+      SkPathBuilder ring;
+      for (int side : {1, -1}) {
+        for (int k = 0; k <= kPoints; ++k) {
+          int i = side > 0 ? k : kPoints - k;
+          SinCos angle = SinCos::FromDegrees(360.f * i / kPoints);
+          Vec2 p = Vec2::Polar(angle, kLipTopRadius);
+          float half_width = std::lerp(0.15_mm, 0.4_mm, Noise(p.x / 6_mm + 31, p.y / 6_mm));
+          Vec2 q = Vec2::Polar(angle, kLipTopRadius + side * half_width);
+          if (k == 0) {
+            ring.moveTo(q);
+          } else {
+            ring.lineTo(q);
+          }
+        }
+        ring.close();
+      }
+      ring.setFillType(SkPathFillType::kEvenOdd);
+      return ring.detach();
+    }();
+    static const SkPaint lip_top_ring_paint = [&] {
+      SkColor4f colors[kSweepGradientStops];
+      for (int k = 0; k < kSweepGradientStops; ++k) {
+        Vec2 p =
+            Vec2::Polar(SinCos::FromDegrees(360.f * k / (kSweepGradientStops - 1)), kLipTopRadius);
+        float noise = Noise(p.x / 12.2_mm, p.y / 12.2_mm + 5);
+        colors[k] = kLipTopRing.withAlpha(std::lerp(0.35f, 0.9f, noise));
+      }
+      SkPaint paint;
+      paint.setAntiAlias(true);
+      paint.setShader(SkShaders::SweepGradient(
+          {0, 0}, SkGradient{SkGradient::Colors{colors, SkTileMode::kClamp}, {}}));
+      return paint;
+    }();
+    canvas.drawPath(lip_top_ring, lip_top_ring_paint);
+    SkPaint groove;
+    groove.setAntiAlias(true);
+    groove.setStyle(SkPaint::kStroke_Style);
+    groove.setColor4f(kGroove);
+    SetVisibleStroke(groove, 0.4_mm);
+    canvas.drawCircle(0, 0, kGrooveRadius, groove);
+    static const SoftArc lip_highlights[] = {
+        MakeSoftArc({.radius = 88.2_mm,
+                     .wobble = 0.08_mm,
+                     .width = 0.25_mm,
+                     .sigma = 0.2_mm,
+                     .middle = kLight,
+                     .half_width = 35_deg,
+                     .color = kLipHighlight.withAlpha(0.8f),
+                     .alpha_low = 0.6f,
+                     .alpha_high = 1,
+                     .noise_length = 10_mm,
+                     .seed = 13}),
+        MakeSoftArc({.radius = 88.2_mm,
+                     .wobble = 0.08_mm,
+                     .width = 0.28_mm,
+                     .sigma = 0.06_mm,
+                     .middle = kLight,
+                     .half_width = 30_deg,
+                     .color = kLipHighlightCore,
+                     .alpha_low = 0.95f,
+                     .alpha_high = 1,
+                     .noise_length = 10_mm,
+                     .seed = 13}),
+        MakeSoftArc({.radius = 86.7_mm,
+                     .wobble = 0.08_mm,
+                     .width = 0.25_mm,
+                     .sigma = 0.2_mm,
+                     .middle = kLight.Opposite(),
+                     .half_width = 35_deg,
+                     .color = kLipInnerHighlight.withAlpha(0.7f),
+                     .alpha_low = 0.6f,
+                     .alpha_high = 1,
+                     .noise_length = 10_mm,
+                     .seed = 19}),
+    };
+    for (const SoftArc& arc : lip_highlights) {
+      DrawSoftArc(arc);
+    }
+  }
+  {  // Teeth
+    struct ToothRing {
+      float base;
+      float apex;
+    };
+    constexpr ToothRing kToothRings[] = {{89.4_mm, 91.4_mm}, {98.2_mm, 96.2_mm}};
+    float tooth_pixels = 2 * std::numbers::pi_v<float> *
+                         (kToothRings[0].base + kToothRings[0].apex) / 2 / kToothCount *
+                         pixels_per_metre;
+    float teeth_alpha = std::clamp((tooth_pixels - kSmallestCarvedToothPixels) / 1.5f, 0.f, 1.f);
+    DrawWithAlpha(teeth_alpha, [&] {
+      static const Carving teeth = [&] {
+        CarvingBuilder builder{.shaded = kCutShadedTone, .lit = kCutLitTone};
+        for (const ToothRing& ring : kToothRings) {
+          for (int i = 0; i < kToothCount; ++i) {
+            SinCos apex = SinCos::FromDegrees(360.f * (i + 0.5f) / kToothCount);
+            bool next_to_rosette = false;
+            for (int j = 0; j < kRosetteCount; ++j) {
+              next_to_rosette |= (apex - OrnamentAngle(j)).cos > (3.4_deg).cos;
+            }
+            if (next_to_rosette) continue;
+            Vec2 corners[] = {
+                Vec2::Polar(SinCos::FromDegrees(360.f * i / kToothCount), ring.base),
+                Vec2::Polar(apex, ring.apex),
+                Vec2::Polar(SinCos::FromDegrees(360.f * (i + 1) / kToothCount), ring.base)};
+            AddPyramid(builder, corners, 0.9_mm);
+          }
+        }
+        return MakeCarving(builder);
+      }();
+      DrawCarving(teeth);
+    });
+    DrawWithAlpha(1 - teeth_alpha, [&] {
+      Vec2 shift = Vec2::Polar(kLight.Opposite(), 0.7f / pixels_per_metre);
+      SkPaint light;
+      light.setAntiAlias(true);
+      light.setStyle(SkPaint::kStroke_Style);
+      light.setStrokeWidth(1 / pixels_per_metre);
+      light.setColor4f(kMarkLight.withAlpha(0.55f));
+      SkPaint dark = light;
+      dark.setColor4f(kMarkDark.withAlpha(0.6f));
+      for (const ToothRing& ring : kToothRings) {
+        canvas.drawCircle(shift, (ring.base + ring.apex) / 2, light);
+      }
+      for (const ToothRing& ring : kToothRings) {
+        canvas.drawCircle(0, 0, (ring.base + ring.apex) / 2, dark);
+      }
+    });
+  }
+  {  // Rosettes and crosses
+    float ornament_carving_alpha = std::clamp(
+        (2 * kRosetteRadius * pixels_per_metre - kSmallestCarvedRosettePixels) / 2, 0.f, 1.f);
+    DrawWithAlpha(ornament_carving_alpha, [&] {
+      static const Carving ornament = [&] {
+        CarvingBuilder builder{.shaded = kCutShadedTone, .lit = kCutLitTone};
+        for (int j = 0; j < kRosetteCount; ++j) {
+          SinCos axis = OrnamentAngle(j);
+          Vec2 center = Vec2::Polar(axis, kOrnamentRadius);
+          constexpr int kArcPoints = 8;
+          constexpr float kPetalDepth = 0.45_mm;
+          auto Arc = [&](Vec2 around, SinCos from, SinCos to, Vec3* out) {
+            for (int i = 0; i <= kArcPoints; ++i) {
+              SinCos angle = from + (to - from) * ((float)i / kArcPoints);
+              out[i] = Vec3(around + Vec2::Polar(angle, kPetalRadius), 0);
+            }
+          };
+          auto Tip = [&](int k) { return center + Vec2::Polar(axis + 60_deg * k, kPetalRadius); };
+          {  // Petals
+            for (int k = 0; k < 6; ++k) {
+              SinCos phi = axis + 60_deg * k;
+              Vec3 deep_line[kArcPoints + 1];
+              for (int i = 0; i <= kArcPoints; ++i) {
+                float s = (float)i / kArcPoints;
+                deep_line[i] =
+                    Vec3(center + (Tip(k) - center) * s, -kPetalDepth * (float)(180_deg * s).sin);
+              }
+              Vec3 sides[2][kArcPoints + 1];
+              Arc(Tip(k + 1), phi - 120_deg, phi - 60_deg, sides[0]);
+              Arc(Tip(k - 1), phi + 120_deg, phi + 60_deg, sides[1]);
+              for (auto& side : sides) {
+                Vec3 outline[2 * kArcPoints + 2];
+                Vec3 triangles[6 * kArcPoints];
+                for (int i = 0; i <= kArcPoints; ++i) {
+                  outline[i] = side[i];
+                  outline[2 * kArcPoints + 1 - i] = deep_line[i];
+                }
+                for (int i = 0; i < kArcPoints; ++i) {
+                  Vec3* quad = triangles + 6 * i;
+                  quad[0] = side[i];
+                  quad[1] = side[i + 1];
+                  quad[2] = deep_line[i + 1];
+                  quad[3] = side[i];
+                  quad[4] = deep_line[i + 1];
+                  quad[5] = deep_line[i];
+                }
+                AddPolygon(builder, outline, triangles, kPetalDepth);
+              }
+              builder.deep_lines.moveTo(center).lineTo(Tip(k));
+            }
+          }
+          {  // Fields between the petals
+            for (int k = 0; k < 6; ++k) {
+              SinCos phi = axis + 60_deg * k;
+              Vec3 boundary[3][kArcPoints + 1];
+              Arc(Tip(k - 1), phi + 120_deg, phi + 60_deg, boundary[0]);
+              Arc(center, phi, phi + 60_deg, boundary[1]);
+              Arc(Tip(k + 2), phi, phi - 60_deg, boundary[2]);
+              Vec2 deep_point = center + Vec2::Polar(phi + 30_deg, 0.55f * kPetalRadius);
+              Vec3 deep = Vec3(deep_point, -0.5_mm);
+              for (auto& side : boundary) {
+                Vec3 outline[kArcPoints + 2];
+                Vec3 triangles[3 * kArcPoints];
+                for (int i = 0; i <= kArcPoints; ++i) {
+                  outline[i] = side[i];
+                }
+                outline[kArcPoints + 1] = deep;
+                for (int i = 0; i < kArcPoints; ++i) {
+                  triangles[3 * i] = side[i];
+                  triangles[3 * i + 1] = side[i + 1];
+                  triangles[3 * i + 2] = deep;
+                }
+                AddPolygon(builder, outline, triangles, 0.5_mm);
+                builder.deep_lines.moveTo(deep_point).lineTo(side[0].x, side[0].y);
+              }
+            }
+          }
+          {  // Ring around the petals
+            Vec2 ring[48];
+            for (int i = 0; i < 48; ++i) {
+              ring[i] =
+                  center + Vec2::Polar(SinCos::FromDegrees(360.f * i / 48), kRosetteRingRadius);
+            }
+            AddGrooveAlong(builder, ring, 0.5_mm, 0.3_mm);
+            builder.clip.addCircle(center.x, center.y, kRosetteRingRadius);
+          }
+        }
+        for (int j = 0; j < kRosetteCount; ++j) {
+          SinCos angle = OrnamentAngle(j + 0.5f);
+          Vec2 center = Vec2::Polar(angle, kOrnamentRadius);
+          for (int k = 0; k < 4; ++k) {
+            Vec2 axis = Vec2::Polar(angle + 45_deg + 90_deg * k, 1);
+            Vec2 side = Rotate90DegreesCounterClockwise(axis);
+            Vec2 base = center + axis * (0.5f * kCrossSize);
+            Vec2 corners[] = {center + axis * 0.2_mm, base + side * (0.125f * kCrossSize),
+                              base - side * (0.125f * kCrossSize)};
+            AddPyramid(builder, corners, 0.6_mm);
+          }
+        }
+        return MakeCarving(builder);
+      }();
+      DrawCarving(ornament);
+    });
+    DrawWithAlpha(1 - ornament_carving_alpha, [&] {
+      static const SkPath dots = [&] {
+        SkPathBuilder builder;
+        for (int j = 0; j < kRosetteCount; ++j) {
+          Vec2 center = Vec2::Polar(OrnamentAngle(j), kOrnamentRadius);
+          builder.addCircle(center.x, center.y, 2.5_mm);
+        }
+        return builder.detach();
+      }();
+      Vec2 shift = Vec2::Polar(kLight.Opposite(), 0.7f / pixels_per_metre);
+      SkPaint light;
+      light.setAntiAlias(true);
+      light.setColor4f(kMarkLight.withAlpha(0.55f));
+      SkPaint dark = light;
+      dark.setColor4f(kMarkDark.withAlpha(0.8f));
+      canvas.drawPath(dots.makeOffset(shift.x, shift.y), light);
+      canvas.drawPath(dots, dark);
+    });
+  }
+  {  // Water line
+    static const SoftArc water_line[] = {
+        MakeSoftArc({.radius = kBowlDesignWaterRadius - 0.2_mm,
+                     .wobble = 0,
+                     .width = 0.25_mm,
+                     .sigma = 0.06_mm,
+                     .middle = kLight.Opposite(),
+                     .half_width = 30_deg,
+                     .color = kWaterLineLight.withAlpha(0.6f),
+                     .alpha_low = -1.5f,
+                     .alpha_high = 2.5f,
+                     .noise_length = 25_mm,
+                     .seed = 23}),
+        MakeSoftArc({.radius = kBowlDesignWaterRadius - 0.2_mm,
+                     .wobble = 0,
+                     .width = 0.3_mm,
+                     .sigma = 0.06_mm,
+                     .middle = kLight,
+                     .half_width = 60_deg,
+                     .color = kWaterLineDark.withAlpha(0.5f),
+                     .alpha_low = 1,
+                     .alpha_high = 1,
+                     .noise_length = 25_mm,
+                     .seed = 0}),
+    };
+    for (const SoftArc& arc : water_line) {
+      DrawSoftArc(arc);
+    }
+  }
+}
+
+Interface MemoryScannerToy::FindOption(ui::Pointer& pointer, ui::ActionTrigger trigger) {
+  if (trigger != ui::PointerButton::Left) return {};
+  for (ui::Widget* widget = pointer.hover.Get(); widget && widget != this;
+       widget = widget->parent.Get()) {
+    if (widget->parent != this) continue;
+    auto child = FindChild(*widget);
+    if (child == children.end() || child->dying) return {};
+    auto scanner = LockOwner<MemoryScanner>();
+    return scanner ? scanner->results.Bind() : Interface();
+  }
+  return {};
+}
+
+}  // namespace
+
+std::unique_ptr<Action> MemoryScanner::results_Impl::OnActivate(ui::Pointer& pointer,
+                                                                automat::Toy* toy) {
+  for (ui::Widget* widget = toy; widget; widget = widget->parent.Get()) {
+    auto* scanner_toy = dynamic_cast<MemoryScannerToy*>(widget->parent.Get());
+    if (!scanner_toy) continue;
+    auto child = scanner_toy->FindChild(*widget);
+    if (child == scanner_toy->children.end() || child->dying) return nullptr;
+    auto adapter = child->toy->LockOwner();
+    if (!adapter) return nullptr;
+    Ptr<Object> extracted = obj->results->Extract(*adapter);
+    if (!extracted) return nullptr;
+    scanner_toy->lifts.push_back(
+        {.rect = BoundsInParent(*child->toy), .remaining_time = kLiftTime});
+    std::unique_ptr<ObjectToy> adapter_toy = std::move(child->toy);
+    adapter_toy->shadow_elevation = 0;
+    scanner_toy->layout.Remove(child->handle);
+    scanner_toy->children.erase(child);
+    scanner_toy->settled = false;
+    scanner_toy->WakeAnimation();
+    auto location = MAKE_PTR(Location);
+    location->InsertHere(std::move(extracted));
+    audio::Play(embedded::assets_SFX_canvas_pick_wav);
+    return std::make_unique<DragLocationAction>(pointer, std::move(location),
+                                                std::move(adapter_toy));
+  }
+  return nullptr;
+}
+
+std::unique_ptr<ObjectToy> MemoryScanner::MakeToy(ui::Widget* parent) {
+  return std::make_unique<MemoryScannerToy>(parent, *this);
 }
 
 }  // namespace automat::library

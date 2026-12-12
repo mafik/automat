@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: Copyright 2026 Automat Authors
+// SPDX-License-Identifier: MIT
+
+// Warning: coded with a stochastic parrot
+
+uniform shader iTones;
+uniform float2 iLight;
+uniform float3 iRimHighlight;
+uniform float3 iWallHighlight;
+uniform float3 iWallHighlightCore;
+
+const float mm = 0.001;
+const float kDegree = 0.017453292;
+const float kQuarterTurn = 90 * kDegree;
+
+const float kCoarseGrainSize = 9 * mm;
+const float kCoarseGrainStrength = 0.07;
+const float kFineGrainSize = 3 * mm;
+const float kFineGrainStrength = 0.025;
+
+const float kRimHighlightRadius = 95 * mm;
+const float kRimHighlightWidth = 0.5 * mm;
+const float kRimHighlightHalfAngle = 35 * kDegree;
+const float kRimHighlightSpotSize = 14 * mm;
+
+const float kWallHighlightRadius = 73 * mm;
+const float kWallHighlightWobble = 0.6 * mm;
+const float kWallHighlightWobbleAngle = 6 * kDegree;
+const float kWallHighlightHalfAngle = 22 * kDegree;
+const float kWallHighlightNarrowWidth = 0.4 * mm;
+const float kWallHighlightWideWidth = 1.6 * mm;
+const float kWallHighlightCoreWidth = 0.5 * mm;
+const float kWallHighlightCoreHalfAngle = 9 * kDegree;
+
+float Hash(float2 p) {
+  float3 p3 = fract(p.xyx * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float Noise(float2 p) {
+  float2 cell = floor(p);
+  float2 t = p - cell;
+  t = t * t * (3 - 2 * t);
+  float a = mix(Hash(cell), Hash(cell + float2(1, 0)), t.x);
+  float b = mix(Hash(cell + float2(0, 1)), Hash(cell + float2(1, 1)), t.x);
+  return mix(a, b, t.y);
+}
+
+float Window(float angle, float half_angle) {
+  return abs(angle) < half_angle ? cos(kQuarterTurn * angle / half_angle) : 0;
+}
+
+float Bell(float distance, float width) {
+  float d = distance / width;
+  return exp(-d * d / 2);
+}
+
+half4 main(float2 p) {
+  float r = length(p);
+  float facing = r > 0 ? dot(p / r, iLight) : 0;
+  float3 tone = iTones.eval(float2(r, facing)).rgb;
+  tone *= 1 + kCoarseGrainStrength * (Noise(p / kCoarseGrainSize) - 0.5) +
+          kFineGrainStrength * (Noise(p / kFineGrainSize + float2(17, 0)) - 0.5);
+
+  float from_light = acos(clamp(facing, -1, 1));
+  float rim_alpha = (0.08 + 0.52 * Window(from_light, kRimHighlightHalfAngle)) *
+                    mix(0.7, 1, Noise(p / kRimHighlightSpotSize + float2(3, 0)));
+  tone = mix(tone, iRimHighlight,
+             rim_alpha * Bell(r - kRimHighlightRadius, kRimHighlightWidth));
+
+  float2 shadow = -iLight;
+  float from_shadow = r > 0 ? atan(shadow.x * p.y - shadow.y * p.x, dot(shadow, p)) : 0;
+  float window = Window(from_shadow, kWallHighlightHalfAngle);
+  float center = kWallHighlightRadius +
+                 kWallHighlightWobble *
+                     (2 * Noise(float2(from_shadow / kWallHighlightWobbleAngle, 11)) - 1);
+  float width = mix(kWallHighlightNarrowWidth, kWallHighlightWideWidth, window) *
+                (r > center ? 2.0 / 3 : 4.0 / 3);
+  tone = mix(tone, iWallHighlight, 0.5 * window * Bell(r - center, width));
+  tone = mix(tone, iWallHighlightCore,
+             0.65 * Window(from_shadow, kWallHighlightCoreHalfAngle) *
+                 Bell(r - center, kWallHighlightCoreWidth));
+  return half4(half3(tone), 1);
+}

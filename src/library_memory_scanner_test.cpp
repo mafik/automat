@@ -5,6 +5,8 @@
 
 #include "library_memory_scanner.hpp"
 
+#include <include/core/SkPath.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -15,8 +17,12 @@
 #include "address_space.hpp"
 #include "gtest.hpp"
 #include "library_buffer_adapters.hpp"
+#include "math.hpp"
 #include "memory_landmarks.hpp"
 #include "tasks.hpp"
+#include "time.hpp"
+#include "toy.hpp"
+#include "units.hpp"
 
 using namespace automat;
 using library::BufferSlice;
@@ -945,6 +951,158 @@ TEST(MemoryScannerTest, ReanalysesEmptyGroupAfterMutation) {
 
   scanner->scan->Run();
   EXPECT_EQ(Objects(Results(*scanner)), Objects(after));
+}
+
+struct TestParent : ui::Widget {
+  using Widget::Widget;
+  SkPath Shape() const override { return SkPath(); }
+};
+
+void TickFrames(ObjectToy& toy, time::Timer& timer, int frames) {
+  for (int i = 0; i < frames; ++i) {
+    timer.last = timer.now;
+    timer.now += time::FromSeconds(1.0 / 60);
+    timer.d = 1.0 / 60;
+    toy.Tick(timer);
+  }
+}
+
+Vec<Toy*> LensToys(ObjectToy& toy) {
+  Vec<Toy*> lenses;
+  for (ui::Widget* child : toy.layers) {
+    if (auto* lens = dynamic_cast<Toy*>(child)) lenses.push_back(lens);
+  }
+  return lenses;
+}
+
+Rect LensRect(const Toy& lens) {
+  return lens.local_to_parent.asM33().mapRect(lens.CoarseBounds().rect);
+}
+
+float LensArea(ObjectToy& toy) {
+  float area = 0;
+  for (Toy* lens : LensToys(toy)) area += LensRect(*lens).Area();
+  return area;
+}
+
+void ExpectCircle(Rect bounds, float radius) {
+  EXPECT_FLOAT_EQ(bounds.left, -radius);
+  EXPECT_FLOAT_EQ(bounds.bottom, -radius);
+  EXPECT_FLOAT_EQ(bounds.right, radius);
+  EXPECT_FLOAT_EQ(bounds.top, radius);
+}
+
+void ExpectLensesInsideTheWater(ObjectToy& toy, const MemoryScanner::Results& results,
+                                float radius) {
+  constexpr float kWaterShare = 0.853f;
+  Vec<Toy*> lenses = LensToys(toy);
+  ASSERT_EQ(lenses.size(), results.adapters.size());
+  Vec<std::pair<uint64_t, float>> heights;
+  for (Toy* lens : lenses) {
+    auto adapter = lens->owner.Lock();
+    ASSERT_NE(adapter, nullptr);
+    EXPECT_TRUE(
+        std::ranges::any_of(results.adapters, [&](const Ptr<Object>& a) { return a == adapter; }));
+    Rect rect = LensRect(*lens);
+    EXPECT_GT(rect.Width(), 0);
+    for (Vec2 corner : {Vec2(rect.left, rect.bottom), Vec2(rect.left, rect.top),
+                        Vec2(rect.right, rect.bottom), Vec2(rect.right, rect.top)}) {
+      EXPECT_LT(Length(corner), kWaterShare * radius);
+    }
+    heights.push_back({SliceOf(*adapter).GetRange().begin, rect.CenterY()});
+  }
+  std::ranges::sort(heights);
+  for (Size i = 1; i < heights.size(); ++i) {
+    EXPECT_LE(heights[i - 1].second, heights[i].second + 0.1_mm) << i;
+  }
+}
+
+TEST(MemoryScannerTest, ToyLaysOutTheResultsInTheWaterAndDisconnects) {
+  MixedMemory m = MakeEveryKindMemory();
+  auto scanner = MakeScanner(m.memory->buffer.Bind());
+  scanner->scan->Run();
+  Ptr<const MemoryScanner::Results> results = scanner->PollResults();
+  ASSERT_GE(results->adapters.size(), 8u);
+
+  TestParent parent(nullptr);
+  std::unique_ptr<ObjectToy> toy = scanner->MakeToy(&parent);
+  ExpectCircle(toy->Shape().getBounds(), 5_cm);
+  ExpectCircle(toy->CoarseBounds().rect, 5_cm);
+  Vec2AndDir start = toy->ArgStart(MemoryScanner::memory_tbl);
+  EXPECT_FLOAT_EQ(start.pos.x, 0);
+  EXPECT_FLOAT_EQ(start.pos.y, -5_cm);
+  EXPECT_NEAR(start.dir.ToDegrees(), -90, 1e-3);
+
+  time::Timer timer;
+  TickFrames(*toy, timer, 1);
+  ASSERT_EQ(LensToys(*toy).size(), results->adapters.size());
+  EXPECT_FLOAT_EQ(LensArea(*toy), 0);
+  TickFrames(*toy, timer, 5);
+  EXPECT_GT(LensArea(*toy), 0);
+  TickFrames(*toy, timer, 600);
+  ExpectLensesInsideTheWater(*toy, *results, 5_cm);
+  for (Toy* lens : LensToys(*toy)) EXPECT_GT(lens->shadow_elevation, 0);
+
+  scanner->memory->Disconnect();
+  scanner->scan->Run();
+  ASSERT_TRUE(scanner->PollResults()->adapters.empty());
+  TickFrames(*toy, timer, 1);
+  EXPECT_EQ(LensToys(*toy).size(), results->adapters.size());
+  float area = LensArea(*toy);
+  TickFrames(*toy, timer, 3);
+  EXPECT_LT(LensArea(*toy), area);
+  TickFrames(*toy, timer, 600);
+  EXPECT_TRUE(LensToys(*toy).empty());
+}
+
+TEST(MemoryScannerTest, ToyShiftsLayoutWhenAddressWindowMoves) {
+  auto memory = MAKE_PTR(WindowedMemory);
+  Vec<char> text = Words(kBlock, 7);
+  Vec<char> noise = Noise(kBlock, 8);
+  memory->storage.resize(4 * kBlock, 0);
+  memcpy(memory->storage.data(), text.data(), kBlock);
+  memcpy(memory->storage.data() + kBlock, noise.data(), kBlock);
+  memcpy(memory->storage.data() + 2 * kBlock, text.data(), kBlock);
+  memcpy(memory->storage.data() + 3 * kBlock, noise.data(), kBlock);
+  memory->mappings = {
+      {.address = kRegionA, .offset = 0, .size = 2 * kBlock, .resident = true},
+      {.address = kRegionB, .offset = 2 * kBlock, .size = 2 * kBlock, .resident = true},
+  };
+  memory->window = {kRegionA, kRegionB + 2 * kBlock};
+
+  auto scanner = MakeScanner(memory->buffer.Bind());
+  scanner->scan->Run();
+
+  TestParent parent(nullptr);
+  std::unique_ptr<ObjectToy> toy = scanner->MakeToy(&parent);
+  time::Timer timer;
+  TickFrames(*toy, timer, 200);
+  Vec<Toy*> lenses = LensToys(*toy);
+  ASSERT_GE(lenses.size(), 2u);
+  float top_before = -INFINITY;
+  Object* upper_adapter = nullptr;
+  for (Toy* lens : lenses) {
+    float y = LensRect(*lens).CenterY();
+    if (y > top_before) {
+      top_before = y;
+      upper_adapter = lens->owner.GetUnsafe();
+    }
+  }
+  ASSERT_NE(upper_adapter, nullptr);
+  EXPECT_GT(top_before, 0);
+
+  memory->mappings.push_back(
+      {.address = kRegionB + 0x100000, .offset = 2 * kBlock, .size = 2 * kBlock, .resident = true});
+  memory->window = {kRegionB, kRegionB + 0x100000 + 2 * kBlock};
+  timer.last = timer.now;
+  timer.now += 200ms;
+  timer.d = 0;
+  toy->Tick(timer);
+  float shifted_y = 0;
+  for (Toy* lens : LensToys(*toy)) {
+    if (lens->owner.GetUnsafe() == upper_adapter) shifted_y = LensRect(*lens).CenterY();
+  }
+  EXPECT_LT(shifted_y, top_before - 1_cm);
 }
 
 }  // namespace

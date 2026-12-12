@@ -239,11 +239,14 @@ bytes, copied to (`dst_x`, `dst_y`) in the texture. An upload without regions ma
 Regions let one call upload a strided window of a picture or several ranges of a Buffer Slice
 without a copy on the CPU. The colour types are `kR8_unorm` (`VK_FORMAT_R8_UNORM`), `kR8G8_unorm`
 (`VK_FORMAT_R8G8_UNORM`), `kR16_unorm` (`VK_FORMAT_R16_UNORM`), `kRGB_888x` and `kRGBA_8888`
-(`VK_FORMAT_R8G8B8A8_UNORM`) and `kBGRA_8888` (`VK_FORMAT_B8G8R8A8_UNORM`). Both paths make the
-image with the alpha type of the upload. The alpha type is `kOpaque_SkAlphaType` by default, and the
-Samples Adapter sets `kUnpremul_SkAlphaType` for its `kRGBA_8888` texture, because the fourth byte
-of its texels holds data: an opaque alpha type allows Skia to assume that the fourth channel is 1,
-and a raw shader does not premultiply an unpremultiplied image. A region must lie inside the bytes
+(`VK_FORMAT_R8G8B8A8_UNORM`), `kBGRA_8888` (`VK_FORMAT_B8G8R8A8_UNORM`) and `kRGBA_F16`
+(`VK_FORMAT_R16G16B16A16_SFLOAT`), which the slope image of the water of the Memory Scanner uses
+(`docs/parrots/Memory Scanner.md`). Both paths make the image with the alpha type of the upload.
+The alpha type is `kOpaque_SkAlphaType` by default, and the Samples Adapter sets
+`kUnpremul_SkAlphaType` for its `kRGBA_8888` texture, because the fourth byte of its texels holds
+data: an opaque alpha type allows Skia to assume that the fourth channel is 1, and a raw shader
+does not premultiply an unpremultiplied image. The slope image of the water sets
+`kUnpremul_SkAlphaType` for the same reason. A region must lie inside the bytes
 and inside its texture, and a texture side must not exceed `vk::graphite_context->maxTextureSize()`;
 `vk::UploadTexturesDirect` asserts this, because the planners guarantee it.
 
@@ -283,7 +286,12 @@ without regions, it submits nothing.
 
 - The byte range of each region is widened to that alignment, which keeps it inside the pages that
   hold the bytes. Page ranges that overlap or touch are merged, also across textures, and every
-  disjoint page range is imported as a `VkBuffer` of its own (`ImportMemoryRange`). The three planes
+  disjoint page range is imported as a `VkBuffer` of its own (`ImportMemoryRange`). On Linux,
+  `ImportMemoryRange` checks with `PROCMAP_QUERY` on `/proc/self/maps` that every VMA covering the
+  range is writable before calling `vkAllocateMemory`, because NVIDIA's Linux driver rejects
+  read-only mappings with `VK_ERROR_OUT_OF_DEVICE_MEMORY` and breaks subsequent host-pointer
+  imports on that `VkDevice`; read-only ranges (such as read-only file mappings in `MemMeld`) fall
+  back to Skia's staging copy without touching `VK_EXT_external_memory_host`. The three planes
   of a contiguous `YUV420` frame therefore import as one buffer, and the unread gaps between the
   three ranges of a large Buffer Slice are not imported, so a driver that pins imported pages pins
   only the ranges.

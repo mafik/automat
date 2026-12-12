@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: Copyright 2026 Automat Authors
+// SPDX-License-Identifier: MIT
+
+// Warning: coded with a stochastic parrot
+
+uniform shader iImage;
+uniform shader iSlope;
+uniform float3x3 iDeviceToCell;
+uniform float2x2 iLocalToDevice;
+uniform float2 iMeanSlope;
+uniform float iShift;
+uniform float iMaxShift;
+uniform float iWallMaxShift;
+uniform float iWallShiftReach;
+uniform float2 iCenter;
+uniform float iRadius;
+uniform float iEdge;
+uniform float iLightEdge;
+uniform float iMillimeter;
+uniform float iCeramic;
+
+const float2 kLightDirection = float2(-0.7071, 0.7071);
+const float kCausticDepth = 14;
+const float kMinCaustic = -0.15;
+const float kMaxCaustic = 0.4;
+const float kSlopeGain = 4.5;
+const float kMaxSlopeGain = 0.06;
+const float kGlintSlope = 0.03;
+const float kGlintAcross = 0.003;
+const float kGlintSpread = 0.4;
+const float kNarrowestGlint = 0.002;
+const float kWidestGlint = 0.03;
+const float kGlintCurvatureFrom = 0.004;
+const float kGlintCurvatureTo = 0.012;
+const float kCeramicGlintAlpha = 0.75;
+const float kLensGlintAlpha = 0.3;
+const half3 kGlintColor = half3(1, 0.980, 0.949);
+const float kLensCausticShare = 0.5;
+const float kMaxLensCaustic = 0.08;
+const float kBrightestChannel = 0.86;
+const float kLineHeight = 1.2;
+const half3 kHighLineColor = half3(0.949, 0.796, 0.725);
+const float kHighLineAlpha = 0.45;
+const float kHighLineWidth = 0.2;
+const float kHighLineGrowth = 0.4;
+const float kHighLineEdge = 0.15;
+const half3 kLowLineColor = half3(0.114, 0.031, 0.020);
+const float kLowLineAlpha = 0.5;
+const float kLowLineWidth = 0.8;
+
+float4 SlopeAt(float2 cell) {
+  float2 texel = cell - 0.5;
+  float2 index = floor(texel);
+  float2 f = texel - index;
+  float2 f2 = f * f;
+  float2 f3 = f2 * f;
+  float2 w0 = (1 - 3 * f + 3 * f2 - f3) / 6;
+  float2 w1 = (4 - 6 * f2 + 3 * f3) / 6;
+  float2 w2 = (1 + 3 * f + 3 * f2 - 3 * f3) / 6;
+  float2 w3 = f3 / 6;
+  float2 g0 = w0 + w1;
+  float2 g1 = w2 + w3;
+  float2 h0 = index - 0.5 + w1 / g0;
+  float2 h1 = index + 1.5 + w3 / g1;
+  return g0.y * (g0.x * iSlope.eval(h0) + g1.x * iSlope.eval(float2(h1.x, h0.y))) +
+         g1.y * (g0.x * iSlope.eval(float2(h0.x, h1.y)) + g1.x * iSlope.eval(h1));
+}
+
+half4 main(float2 p) {
+  float distance = length(p - iCenter);
+  if (distance > iRadius) return iImage.eval(p);
+  float from_wall = iRadius - distance;
+  float edge = 1 - smoothstep(iRadius - iEdge, iRadius, distance);
+  float4 field = SlopeAt((iDeviceToCell * float3(p, 1)).xy);
+  float3 slope = field.xyz * edge;
+  float2 wave_slope = slope.xy - iMeanSlope * edge;
+  float2 shift = iLocalToDevice * (wave_slope * iShift);
+  float cap = mix(iWallMaxShift, iMaxShift, smoothstep(0, iWallShiftReach, from_wall));
+  float room = min(cap, max(from_wall - 1, 0));
+  float length_px = length(shift);
+  if (length_px > room) shift *= room / length_px;
+  half4 color = iImage.eval(p + shift);
+  float light_edge = 1 - smoothstep(iRadius - iLightEdge, iRadius, distance);
+  float facing = -dot(wave_slope, kLightDirection);
+  float across = dot(wave_slope, float2(kLightDirection.y, -kLightDirection.x));
+  float curvature = abs(slope.z);
+  float spread = clamp(curvature * kGlintSpread, kNarrowestGlint, kWidestGlint);
+  float toward = (facing - kGlintSlope) / spread;
+  float sideways = across / kGlintAcross;
+  float glint = exp(-0.5 * (toward * toward + sideways * sideways)) *
+                smoothstep(kGlintCurvatureFrom, kGlintCurvatureTo, curvature) * light_edge;
+  float caustic = clamp(-slope.z * light_edge * kCausticDepth, kMinCaustic, kMaxCaustic);
+  if (iCeramic > 0.5) {
+    float gain = (1 + clamp(facing * light_edge * kSlopeGain, -kMaxSlopeGain, kMaxSlopeGain)) /
+                 (1 - caustic);
+    if (gain > 1) {
+      float brightest = max(color.r, max(color.g, color.b)) / max(color.a, 1e-4);
+      gain = max(1, min(gain, kBrightestChannel / max(brightest, 1e-4)));
+    }
+    color.rgb = min(color.rgb * half(gain), color.aaa);
+    color.rgb = mix(color.rgb, kGlintColor * color.a, half(glint * kCeramicGlintAlpha));
+    float height = field.w / kLineHeight;
+    if (height > 0) {
+      float line_width = (kHighLineWidth + kHighLineGrowth * min(1, height)) * iMillimeter;
+      float edge = kHighLineEdge * iMillimeter;
+      float line = 1 - smoothstep(line_width - edge, line_width + edge, from_wall);
+      color.rgb =
+          mix(color.rgb, kHighLineColor * color.a, half(line * min(kHighLineAlpha, height)));
+    } else {
+      float line_width = kLowLineWidth * min(1, -height) * iMillimeter;
+      float line = 1 - smoothstep(line_width - 0.5, line_width + 0.5, from_wall);
+      color.rgb = mix(color.rgb, kLowLineColor * color.a, half(line * min(kLowLineAlpha, -height)));
+    }
+  } else {
+    float gain = 1 + clamp(caustic * kLensCausticShare, -kMaxLensCaustic, kMaxLensCaustic);
+    color.rgb = min(color.rgb * half(gain), color.aaa);
+    color.rgb = mix(color.rgb, kGlintColor * color.a, half(glint * kLensGlintAlpha));
+  }
+  return color;
+}

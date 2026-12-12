@@ -96,7 +96,7 @@ on the board have low contrast; marks should be drawn on a panel.
 Parrot-made objects do not occupy individual toolbar slots. The toolbar
 carries one object drawn as a flask (src/library_beta_shelf.cpp, described in
 `docs/parrots/Beta Flask.md`), and its bubble menu offers the parrot-made objects, grouped by library
-(Program Launcher, File and, on Windows, App Window
+(Program Launcher, File, Memory Scanner and, on Windows, App Window
 directly; GStreamer, FFmpeg,
 GEGL, PipeWire and TensorFlow under a Pipelines group). Right-clicking any toolbar button opens
 its object's bubble menu, so the shelf is usable without dragging it onto
@@ -106,4 +106,6 @@ window. Nothing beyond the flask is rendered until the menu is opened.
 
 The flask is not drawn in the beta style. It is the entrance to the beta
 objects and stands in the toolbar next to the hand-crafted toys, so it is
-drawn in their skeuomorphic style.
+drawn in their skeuomorphic style. The toy of the Memory Scanner is not
+drawn in the beta style either: it is a glazed ceramic bowl of water
+(`docs/parrots/Memory Scanner.md`).

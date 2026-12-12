@@ -8,7 +8,9 @@ at such memory wants the parts that hold something, each part shown by the adapt
 kind (`docs/parrots/Buffer Adapters.md`), in the order of their addresses. The memory changes while
 it is shown, so the analysis runs again and again and must take a bounded time. The objects that the
 analysis produces must stay the same objects while the memory that they show keeps its kind, because
-their toys and their connections belong to these objects.
+their toys and their connections belong to these objects. On the board the results must be visible
+together, ordered by address, each as large as its importance allows, and each must be able to be
+taken out as an object of its own.
 
 ## Solution
 
@@ -20,7 +22,8 @@ Object with three interfaces:
   pass on a worker thread schedules this Command, and `PollResults` schedules it when the results
   are older than its caller accepts.
 - `results`, a `Container` with its own `OnEach` and `OnExtract` and without `OnInsert`. It yields
-  the adapter objects of the last pass in the order of their addresses.
+  the adapter objects of the last pass in the order of their addresses. Its `OnActivate` takes a
+  result out of the toy of the scanner (see "Taking a result out").
 
 A result is one of these objects:
 
@@ -35,11 +38,12 @@ A result is one of these objects:
 The scanner owns each result through an `Owned<Object>` link (`docs/parrots/Object Ownership.md`),
 so a result lists the scanner among its owners.
 
-The header exports only the object, its constants (`kProbeBudget`, `kMaxResults` and
-`kCacheTTL`), the `Results` type and `PollResults`. The probes, the classes, the groups, the
+The header exports only the object, its constants (`kProbeBudget`, `kMaxResults` and `kCacheTTL`),
+the `Results` type and `PollResults`. The probes, the classes, the groups, the
 pieces and the cache of adapters are private to the .cpp file: their types lie in an anonymous
-namespace. No code outside the file depends on the analysis, so the analysis can change without
-changes elsewhere. The constants are not parameters of an object, so a pass reads no setting that
+namespace. The toy and its widgets lie in a second anonymous namespace of the same file. No code
+outside the file depends on the analysis or on the toy, so both can change without changes
+elsewhere. The constants are not parameters of an object, so a pass reads no setting that
 another thread could change during it.
 
 `MemoryScanner::State` holds only the data that outlives a pass: the cache of probe classes, the
@@ -83,7 +87,7 @@ adapters.
 - Without `OnInsert` the table of `results` has no default state (`has_default_state` is false).
   `Object::Clone` copies no results, and the serializer writes no `"containers"` member for them,
   so the results are transient. `OnClone` makes a scanner that is connected to the same Buffer and
-  has an empty state.
+  has the same radius and an empty state.
 
 ## When a pass runs
 
@@ -415,6 +419,206 @@ bytes when the run is empty, has no data or starts at or after the end of the ra
 The scanner thus treats a File, an Assembler, a Buffer Slice, a MemMeld and a Cropped MemMeld in
 one way and contains no code for any of them.
 
+## The toy
+
+`MemoryScannerToy` (src/library_memory_scanner.cpp) draws the scanner as a glazed ceramic bowl of
+water with a diameter of 10 cm (`kBowlDiameter = 10_cm`, `kBowlRadius = 5_cm`) in which the results
+float as the toys of their adapters. The toy derives everything that it shows from the object,
+which holds only the results and the `memory` connection, so every window has a toy of its own with
+its own layout and its own water. `SubtreeShape` returns the circle of the toy because every child
+lies inside the water circle.
+
+### The bowl
+
+`MemoryScannerToy::Bowl` is one child widget in the Baked range below the toys of the results. It
+draws the static bowl at its design radius `kBowlDesignRadius` (10 cm), and the toy scales it by
+`kBowlRadius / kBowlDesignRadius` (0.5). A parent that is drawn again reuses the texture of a child
+that does not ask to be drawn, so the bowl is rasterized again only when its scale in the window
+changes. The bowl has an empty shape, so presses reach the toy of the scanner.
+
+`Bowl::Draw` draws the bottom, the inner wall and a key carved into the bottom under the water, then
+the rim, the lip, two rings of carved teeth, twelve rosettes with crosses between them and the
+water line. The glaze is painted once into a `RasterPatch` by the runtime shader
+assets/bowl_glaze.sksl, which reads the tone from a table of 1024 radii and 17 facings computed on
+the CPU and adds the grain and the highlights of the rim and the wall. The facing is the cosine of
+the angle between the direction of a point from the centre and the direction of the light `kLight`
+(135 degrees). The carved faces are vertex meshes whose colours come from the same tone function at
+their centres, so the shader and the carvings share one definition of the tone. The key, the teeth
+and the rosettes are carved only while their size on the screen is above the constants
+`kSmallestCarvedKeyGroovePixels`, `kSmallestCarvedToothPixels` and `kSmallestCarvedRosettePixels`,
+and below them they fade into lines and marks, because smaller carvings read as noise. The water
+circle (`kWaterRadius`, 0.853 of `kBowlRadius`) and the layout disc (`kCanvasRadius`, 0.84 of
+`kBowlRadius`) lie inside the rim.
+
+`Draw` of the toy draws the bowl, clips to the water circle and draws the toys of the results.
+Nothing static is drawn after them: the results lie inside the layout, within the water circle, and
+the rim lies outside it.
+
+### The results in the water
+
+The toys of the results are children of the toy (`MemoryScannerToy::children`), made with
+`MakeToy(this)` and held by the toy and not by a `ToyScope`, because they belong to the bowl and
+their place and scale come from the layout. A `Child` holds the toy, the handle of its item in the
+layout, the size of the rectangle that the layout was given and the flag `dying`. Each toy is placed
+directly above the bowl when it is made with `shadow_elevation = kLensElevation` (5 mm) so its
+shadow comes from the shadow pass of the renderer, and `children` in reverse order is the order of
+the Baked range from the bowl upward, in which `Draw` draws them.
+
+- Birth: a `Tick` in which the results changed makes a child for every adapter that no living child
+  shows, and `LPLayout::PlacePending` starts its item at scale 0. In subsequent ticks `LPLayout::Step`
+  grows the child smoothly from scale 0 to its target size. A child whose rectangle has a width of
+  0 is skipped by `Draw`.
+- Death: a living child whose adapter is not in the results gets the flag `dying` and the weight 0,
+  so the layout shrinks it at the full resize speed while its neighbours grow into its room. The
+  child is erased together with its item when its scale reaches 0. A dying child is not polled and
+  takes no press. An adapter that returns to the results while its old child shrinks gets a new
+  child beside the shrinking one.
+
+The order of the work in a `Tick` is fixed: the layout steps by `timer.d` first, then the shrunk
+children are erased, the dying are marked and the new children are made and placed with
+`LPLayout::PlacePending`. A child made in a `Tick` therefore starts at scale 0, and the other
+children do not lose the time of that `Tick`. A `Tick` in which the results changed does not
+settle, because a toy of a result takes its rectangle (such as the aspect of a picture) in its own
+first `Tick`, which comes after the `Tick` of its parent; the next `Tick` gives the new rectangle
+to the layout with `LPLayout::SetRect`, which keeps the area of the item.
+
+### The layout
+
+The layout is an `LPLayout` (`docs/parrots/LP Layout.md`) in meters with the centre of the bowl at
+its origin. Its boundary is the disc of `kCanvasRadius` (4.2 cm) cut by two horizontal lines at
+`kCanvasCut` (0.86) of its radius above and below the centre. The disc lies inside the water
+circle, so no result reaches over the rim, and the cuts leave room for the first and the last
+results, which the order by address puts at the bottom and at the top, where a full circle is
+narrow. The speeds are 0.12 m/s for motion and 0.06 m/s for the change of size (the square root of
+the area).
+
+The item of a result is a rectangle with the size of the rectangle of its toy. Its `y_order` is the
+first address of the range of its Buffer Slice, which the toy reads from the result: from a Buffer
+Slice itself, or from the Buffer Slice in the `contents` of a Picture, Samples or Text Adapter. Its
+weight is `base * log2(2 + bytes / 4096)` with a base of 8 for a Picture Adapter, 3 for a Samples
+Adapter, a Text Adapter and a Buffer Slice with a `period` (a table), and 1 for a Buffer Slice of
+bytes, so pictures receive the most room and the room grows slowly with the size of the range.
+
+### Shift when the address range changes
+
+The layout moves at bounded speeds, so it cannot follow a scroll of the selected memory alone: the
+results would trail behind the memory that they show. When the target is the same Buffer, has an
+`AddressSpace` and the span of its regions (from the start of the first to the end of the last)
+changed, `Tick` shifts every item before the next step. The height of an
+address in the old layout is interpolated linearly, by mapped bytes, between the heights of the
+living items around it in address order, with the ends of the old range at the bottom and at the
+top of the layout; an address outside the old range continues with the mean slope of the old range.
+The mapped bytes inside the old range are counted in the regions of the previous `Tick`
+(`seen_regions`), because a Cropped MemMeld answers only the regions inside its current crop, and
+the mapped bytes outside it in the current regions. All heights are then scaled so that the heights
+of the ends of the new range become the bottom and the top of the layout. The shift is skipped when
+the heights of the ends of the new range lie less than 0.25 mm apart or in the wrong order, which
+happens when the new range lies between two neighbours of nearly the same height; the scale would
+otherwise move every item far outside the layout or mirror it.
+
+The layout is narrower near its cuts than in its middle, so an item that the shift moves away from
+the middle would hang over the side. The horizontal position and the scale of each item are
+therefore multiplied by k, the ratio of the half widths of the cut disc at the new and at the old
+height, `sqrt(r^2 - y^2)` with y clamped to the cuts, limited to at most 1.
+
+The toy collects the regions with `find_lower_bound` when the target changes, when `OnPoll` saw a
+change of the target or its monitors (`regions_dirty`), or when at least `kScanInterval` (100 ms)
+has passed since the last collection. A Crop Box drag bumps the monitor of its cropped object, so
+the shift runs in the frame of the drag, while animated water or layout frames do not repeat
+residency queries at the frame rate. A toy that sleeps collects nothing. After a shift the toy asks
+`PollResults` for results that are not older than the current frame, so the new range is scanned at
+once.
+
+### Polling and passes
+
+`OnPoll` forwards `Poll` to every living child and wakes the toy when the link to the target, the
+monitor of the target object or the monitor of its Buffer changed. A link whose object died counts
+as no link, so the death of the target wakes the toy, and the next pass finds no Buffer and empties
+the results.
+
+`Tick` asks `PollResults` for results and compares the address of the returned `Results` with the
+address of the last one that it read, because a pass publishes a new `Results` only when the set of
+adapters changed. While the cover bounds of the toy intersect the window, the toy accepts results
+up to `kScanInterval` (100 ms) old, so a Buffer without a monitor is scanned again at most every
+100 ms, and it ticks again within 100 ms while it is connected to such a Buffer. A toy outside the
+window or without a `RootWidget` only reads the results and starts no pass.
+
+### The water
+
+The water surface is a height field of the toy (`Wave2D`, private to src/library_memory_scanner.cpp), so each
+window has its own water and the object knows nothing of it. It is allocated lazily (`EnsureWave`)
+only when a disturbance arrives (pointer entry, bowl movement or lifted result), so an idle bowl or
+a menu icon allocates no field. `Wave2D` covers the fixed water circle (`kWaterRadius` = 42.65 mm)
+with 96 x 96 cells and shares its precomputed circle geometry (`Wave2D::Geometry`) across all bowl
+instances. It advances in fixed steps of half the time in which a wave crosses a cell, with the
+fractions of every cell and of its faces that lie inside the circle, so the walls reflect the waves.
+A field that is flat and still while the pointer is not moving reports a settled state, and the toy
+then stops ticking for the water. `Tick` gives it three sources:
+
+- The pointer moving over the water without a pressed button. `PointerEnter` and `PointerLeave` start
+  and stop a `PointerMoveCallback`, whose `PointerMove` only stores the window position (or clears
+  it while the left button drives an action) and wakes the toy. Entry into the water records the
+  initial position without a splash. Subsequent movement applies a smooth Gaussian depression along
+  each substep path (`kDipRadius` = 4 mm) whose strength grows smoothly with pointer speed
+  (`1 - exp(-speed / kDipFullSpeed)` with `kDipFullSpeed` = 0.4 m/s) and subtracts its mean across
+  the water to preserve volume.
+- A result that is taken out. The window of the drag records the rectangle of the child in
+  `OnActivate`. Every other window records the rectangle of a child that left the results while its
+  adapter is alive and has owners among which the scanner is not, because only an extracted adapter
+  leaves the cache of the scanner for another owner. The rectangle, grown by `kLiftOutset` (2 mm),
+  is lowered by `kLiftDepth` (2 mm) over `kLiftTime` (60 ms), because the result leaves a hollow; a
+  change applied in one step leaves a dark mark in the middle of the footprint where the inner
+  fronts meet.
+- The movement of the bowl. `TransformUpdated` wakes the toy with the time of the last frame, so the
+  first `Tick` after a move has a real time step. The position of the centre in the window, with the
+  displacement of a texture anchor that follows a pointer (as the compositor moves a held texture),
+  gives the velocity of the bowl in the units of the toy. A displacement faster than 2 m/s
+  (`kJumpSpeed`) is a jump and keeps the previous velocity. The simulation turns the change of
+  velocity into a bounded tilt of the surface.
+
+While the field is not flat, `Tick` writes the two slopes, the curvature and the height relative to
+the mean height of every cell into an image of 96 x 96 texels of four 16-bit floats while
+accumulating the mean slope over the water in the same pass. The image is uploaded with
+`UploadTextures`
+(`docs/parrots/Buffer Adapters.md`) as a `kRGBA_F16` texture (`VK_FORMAT_R16G16B16A16_SFLOAT`). The
+pixels are a `std::shared_ptr` that lives across the call and is held by `on_copy_done`, so both the
+copy on the GPU from imported memory and the staging copy read memory that is alive. A raster image
+drawn in a recording would instead be uploaded by `AutomatImageProvider` and kept in its image cache
+until the cache is full, and the water makes a new image in every frame.
+
+`Draw` opens two layers in device pixels with the same field and the image filter
+assets/water_surface.sksl in two modes. The first wraps only the bowl, drawn a second time inside the
+clip of the water circle. It shifts the ceramic by the slope and lights it with gains on its own
+colour, so the hue of the glaze is kept: caustic light from the curvature and shading by the slope
+against the light, with the brightest channel of a pixel limited to 0.86, and the water line drawn
+from the height at the wall. The second wraps the toys of the results; it shifts them and gives them
+the caustic light at half its strength, so a wave can be followed across the results without a veil
+over them. Two layers are needed because the light that makes a wave visible on the bare ceramic
+would lie as a veil over the results. Glints are the only white in both layers. Every pixel is taken
+from a place shifted by the slope times `kRefractionShift` (2 mm), at most `kMaxRefractionShift`
+(1 mm), and at most `kWallRefractionShift` (0.5 mm) over the last 0.2 of the radius before the water
+line. The shift and the light use the slope relative to the mean slope over the water, because the
+tilt of a sloshing surface otherwise lights every pixel alike. The shift falls to 0 within 1.5 cells
+of the water line and never reaches past it, so the rim never moves. When the simulation reports a
+settled field the image is dropped and no layer is opened.
+
+### Taking a result out
+
+`MemoryScannerToy::FindOption` returns, for the left button, the interface `results` when the
+pointer is over a living child, and nothing over the water, so a press on the water moves the bowl.
+It changes nothing, because `FindOption` runs on every pointer move. `results_Impl::OnActivate`
+walks up from the pressed toy to the child of the toy of the scanner, extracts its adapter through
+`Extract`, records the rectangle of the child for the hollow in the water, resets the toy's
+`shadow_elevation` to 0 so the board's elevation drives its shadow, removes the child and its item
+from the layout, puts the adapter into a new `Location`, plays the sound of a pick and hands the
+same toy to a `DragLocationAction`, so one widget shows the result at every moment. When the adapter
+left the results in the meantime, `Extract` returns nothing and the press does nothing.
+
+### The beta shelf
+
+The bubble menu of the beta shelf (src/library_beta_shelf.cpp, `docs/parrots/Beta Brand.md`) offers
+the prototype of the scanner in its east slot.
+
 ## Cost
 
 The test memory of `MakeEveryKindMemory` (src/library_memory_scanner_test.cpp) is a flat buffer of
@@ -428,8 +632,10 @@ passes.
 
 ## Known limits
 
-- The scanner has no toy of its own; it is drawn by the default `ObjectToy`, and its results are
-  seen only by code that walks `results` or calls `PollResults`.
+- The toys of the results are hit-tested through their shapes and not through the clip of the
+  water circle, so a result that hangs over the edge of the layout for a few frames after a shift
+  can be grabbed over the rim.
+- While the water moves, its slope image is a new texture in every frame.
 - A cached adapter keeps its format. A picture whose stride or size changes while its probes keep
   their pixel size keeps the old `PictureFormat`, and a table keeps its record size.
 - A group whose find becomes part of a joined bytes piece when the pass has more than `kMaxResults`

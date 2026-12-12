@@ -38,6 +38,7 @@ struct MemoryScanner : Object {
   DEF_INTERFACE(MemoryScanner, Container, results, "Results")
   LoopControl OnEach(FnRef<LoopControl(Object&)> cb) const;
   Ptr<Object> OnExtract(Object& child);
+  std::unique_ptr<Action> OnActivate(ui::Pointer&, automat::Toy*);
   DEF_END(results);
 
   INTERFACES(memory_tbl, scan_tbl, results_tbl);
@@ -49,6 +50,7 @@ struct MemoryScanner : Object {
 
   StrView Name() const override { return "Memory Scanner"; }
   Ptr<Object> OnClone() const override;
+  std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 
   Ptr<const Results> PollResults(time::SteadyPoint min_freshness = time::kZeroSteady);
 };

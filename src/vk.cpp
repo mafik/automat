@@ -1484,7 +1484,34 @@ struct DeviceImage {
 };
 }  // namespace
 
+#if defined(__linux__)
+static bool RangeWritable(uintptr_t start, VkDeviceSize size) {
+  constexpr uint64_t kProcmapVmaWritable = 0x02;
+  struct ProcmapQuery {
+    uint64_t size, query_flags, query_addr, vma_start, vma_end, vma_flags, vma_page_size,
+        vma_offset, inode;
+    uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
+    uint64_t vma_name_addr, build_id_addr;
+  };
+  constexpr unsigned long kProcmapQuery = 3ul << 30 | sizeof(ProcmapQuery) << 16 | 'f' << 8 | 17;
+  static int maps_fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (maps_fd < 0 || size == 0 || start + size < start) return false;
+  uint64_t addr = start;
+  uint64_t end = start + size;
+  while (addr < end) {
+    ProcmapQuery q = {.size = sizeof(q), .query_addr = addr};
+    if (ioctl(maps_fd, kProcmapQuery, &q) != 0) return false;
+    if ((q.vma_flags & kProcmapVmaWritable) == 0 || q.vma_end <= addr) return false;
+    addr = q.vma_end;
+  }
+  return true;
+}
+#endif
+
 static bool ImportMemoryRange(uintptr_t start, VkDeviceSize size, ImportedBuffer& out) {
+#if defined(__linux__)
+  if (!RangeWritable(start, size)) return false;
+#endif
   VkMemoryHostPointerPropertiesEXT host_properties = {
       .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
   if (vkGetMemoryHostPointerPropertiesEXT(device,
@@ -1542,6 +1569,9 @@ static sk_sp<SkImage> CreateAndWrapImage(graphite::Recorder* recorder, const Tex
       break;
     case kBGRA_8888_SkColorType:
       format = VK_FORMAT_B8G8R8A8_UNORM;
+      break;
+    case kRGBA_F16_SkColorType:
+      format = VK_FORMAT_R16G16B16A16_SFLOAT;
       break;
     default:
       return nullptr;

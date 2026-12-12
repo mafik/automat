@@ -198,10 +198,10 @@ struct WidgetDrawable : SkDrawableRTTI {
     float snap_millis = 0;
 
     void Release() {
-      if (texture.isValid()) {
+      if (texture.isValid() && surface) {
         surface->recorder()->deleteBackendTexture(texture);
-        texture = {};
       }
+      texture = {};
       surface = nullptr;
     }
     ~Rendered() { Release(); }
@@ -216,7 +216,7 @@ struct WidgetDrawable : SkDrawableRTTI {
   Rendered& in_progress() { return frame_a; }
 
   std::unique_ptr<skgpu::graphite::Recording> graphite_recording;
-  void InsertRecording();
+  bool InsertRecording();
 
   // Synchronization
   vk::Semaphore vk_semaphore;
@@ -513,7 +513,7 @@ void RendererShutdown() {
   renderer_initialized = false;
 }
 
-void WidgetDrawable::InsertRecording() {
+bool WidgetDrawable::InsertRecording() {
   auto& frame = in_progress();
   skgpu::graphite::InsertRecordingInfo insert_recording_info;
   insert_recording_info.fRecording = graphite_recording.get();
@@ -561,9 +561,10 @@ void WidgetDrawable::InsertRecording() {
     debug_render_events += ") ";
   }
   auto _t_ins = time::SteadyNow();
-  context->insertRecording(insert_recording_info);
+  auto status = context->insertRecording(insert_recording_info);
   insert_recording_millis = time::ToSeconds(time::SteadyNow() - _t_ins) * 1000;
   // submit() is deferred and batched to preserve semaphore ordering
+  return status == skgpu::graphite::InsertStatus::kSuccess;
 }
 
 // Takes care of:
@@ -1148,7 +1149,9 @@ void PackFrame(RootWidget& rw, const PackFrameRequest& request, PackedFrame& pac
         widget->local_to_window.mapRect(&root_bounds, *widget->pack_frame_draw_bounds);
 
         // Clip the `root_bounds` to the root widget bounds;
-        if (root_bounds.width() * root_bounds.height() < 512 * 512) {
+        if (root_bounds.isEmpty()) {
+          visible = false;
+        } else if (root_bounds.width() * root_bounds.height() < 512 * 512) {
           // Render small objects without clipping
           Rect warped_bounds = ExpandByDisplacements(root_bounds, node.anchor_displacements_root);
           visible = SkRect::Intersects(warped_bounds.sk, root_widget_bounds_px);
@@ -1162,6 +1165,9 @@ void PackFrame(RootWidget& rw, const PackFrameRequest& request, PackedFrame& pac
         }
 
         root_bounds.roundOut(&node.surface_bounds_root);
+        if (node.surface_bounds_root.isEmpty()) {
+          visible = false;
+        }
 
         node.render_area_px2 =
             (float)node.surface_bounds_root.width() * node.surface_bounds_root.height();
@@ -1665,17 +1671,59 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
     }
   }
 
-  for (auto& update : pack.frame) {
-    auto widget_drawable = WidgetDrawable::FindOrNull(update.id);
-    frame.push_back(widget_drawable);
+  auto props = canvas.getBaseProps();
 
+  for (auto& update : pack.frame) {
+    WidgetDrawableHolder& ref = WidgetDrawableHolder::FindOrMake(update.id);
+    auto* w = ref.widget_drawable;
+    frame.push_back(w);
+    w->UpdateState(update);
+
+    auto& rendered = w->in_progress();
+    rendered.matrix = w->update_matrix;
+    rendered.surface_bounds_root = w->update_surface_bounds_root;
+    rendered.surface_bounds_local = *w->pack_frame_draw_bounds;
+    rendered.texture_anchors = w->pack_frame_texture_anchors;
+    rendered.image_info = canvas.imageInfo().makeDimensions(rendered.surface_bounds_root.size());
+    if (rendered.texture.isValid() && rendered.surface &&
+        rendered.texture.dimensions() == rendered.image_info.dimensions()) {
+      // Reusing existing texture.
+    } else {
+      rendered.Release();
+      auto* recorder = global_foreground_recorder.get();
+      rendered.texture =
+          recorder->createBackendTexture(rendered.image_info.dimensions(), kTextureInfo);
+      if (rendered.texture.isValid()) {
+        rendered.surface = SkSurfaces::WrapBackendTexture(recorder, rendered.texture,
+                                                          kBGRA_8888_SkColorType, nullptr, &props);
+        if (!rendered.surface) {
+          recorder->deleteBackendTexture(rendered.texture);
+          rendered.texture = {};
+        }
+      }
+    }
+  }
+
+  for (auto& update : pack.frame) {
+    auto* widget_drawable = WidgetDrawable::FindOrNull(update.id);
+    if (!widget_drawable || !widget_drawable->in_progress().surface) {
+      continue;
+    }
     if (update.parent_id) {
       auto* parent = WidgetDrawable::FindOrNull(update.parent_id);
+      if (!parent || !parent->in_progress().surface) {
+        continue;
+      }
       // Make sure the widget has a semaphore.
       if (!widget_drawable->sk_semaphore.isValid()) {
-        Status _;
-        widget_drawable->vk_semaphore.Create(_);
-        widget_drawable->sk_semaphore = widget_drawable->vk_semaphore;
+        Status status;
+        widget_drawable->vk_semaphore.Create(status);
+        if (OK(status)) {
+          widget_drawable->sk_semaphore = widget_drawable->vk_semaphore;
+        }
+      }
+      if (!widget_drawable->sk_semaphore.isValid()) {
+        continue;
       }
 
       // Make the widget signal its semaphore when rendered.
@@ -1685,32 +1733,6 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
       widget_drawable->then_list.push_back(parent);
       parent->wait_list.push_back(widget_drawable);
       parent->wait_count++;
-    }
-  }
-
-  auto props = canvas.getBaseProps();
-
-  for (auto& update : pack.frame) {
-    WidgetDrawableHolder& ref = WidgetDrawableHolder::FindOrMake(update.id);
-    auto* w = ref.widget_drawable;
-    w->UpdateState(update);
-
-    auto& frame = w->in_progress();
-    frame.matrix = w->update_matrix;
-    frame.surface_bounds_root = w->update_surface_bounds_root;
-    frame.surface_bounds_local = *w->pack_frame_draw_bounds;
-    frame.texture_anchors = w->pack_frame_texture_anchors;
-    frame.image_info = canvas.imageInfo().makeDimensions(frame.surface_bounds_root.size());
-    if (frame.texture.isValid() && frame.texture.dimensions() == frame.image_info.dimensions()) {
-      // Reusing existing texture.
-    } else {
-      if (frame.texture.isValid()) {
-        frame.surface->recorder()->deleteBackendTexture(frame.texture);
-      }
-      auto* recorder = global_foreground_recorder.get();
-      frame.texture = recorder->createBackendTexture(frame.image_info.dimensions(), kTextureInfo);
-      frame.surface = SkSurfaces::WrapBackendTexture(recorder, frame.texture,
-                                                     kBGRA_8888_SkColorType, nullptr, &props);
     }
   }
 
@@ -1749,7 +1771,11 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
 
   int pending_recordings = 0;
   for (auto& update : pack.frame) {
-    auto w = WidgetDrawable::FindOrNull(update.id);
+    auto* w = WidgetDrawable::FindOrNull(update.id);
+    if (!w || !w->in_progress().surface) {
+      next_frame_request.render_results.emplace_back(RenderResult{update.id, 0});
+      continue;
+    }
     recording_queue.enqueue(w);
     ++pending_recordings;
   }
@@ -1783,7 +1809,11 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
     ready_for_gpu.clear();
     for (auto* w : wave) {
       assert(w->wait_count == 0);
-      w->InsertRecording();
+      if (!w->InsertRecording()) {
+        for (auto* then : w->then_list) {
+          std::erase(then->wait_list, w);
+        }
+      }
     }
     vk::graphite_context->submit();
     for (auto* w : wave) {
@@ -1813,6 +1843,7 @@ void RenderFrame(SkCanvas& canvas, ui::RootWidget& rw) {
         Path("build/debug_widgets/").MakeDirs(ignored);
 
         auto surface = state->rendered().surface;
+        if (!surface) continue;
 
         auto read_pixels_context = new ReadPixelsContext{
             .webp_path = f("build/debug_widgets/widget_{:03d}_{}.webp", state->id,

@@ -7,25 +7,20 @@
 
 #include <include/core/SkBitmap.h>
 #include <include/core/SkBlendMode.h>
-#include <include/core/SkBlurTypes.h>
 #include <include/core/SkCanvas.h>
 #include <include/core/SkColor.h>
 #include <include/core/SkImage.h>
-#include <include/core/SkMaskFilter.h>
 #include <include/core/SkMatrix.h>
 #include <include/core/SkPaint.h>
 #include <include/core/SkPath.h>
-#include <include/core/SkPathBuilder.h>
+#include <include/core/SkPathMeasure.h>
 #include <include/core/SkRSXform.h>
 #include <include/core/SkShader.h>
-#include <include/effects/SkGradient.h>
 #include <include/effects/SkImageFilters.h>
 #include <include/effects/SkRuntimeEffect.h>
 
+#include "../build/generated/krita_flask.hpp"
 #include "animation.hpp"
-#include "arcline.hpp"
-#include "color.hpp"
-#include "drawing.hpp"
 #include "embedded.hpp"
 #include "global_resources.hpp"
 #include "log.hpp"
@@ -34,41 +29,21 @@
 #include "object_source.hpp"
 #include "pointer.hpp"
 #include "prototypes.hpp"
-#include "random.hpp"
-#include "sincos.hpp"
 #include "status.hpp"
 #include "units.hpp"
 
 namespace automat::library {
 
-constexpr float kBottom = -17_mm;
-constexpr float kBottomHalfWidth = 12_mm;
-constexpr float kBottomCornerRadius = 2.5_mm;
-constexpr float kNeckBottom = 4_mm;
-constexpr float kShoulderRadius = 4_mm;
-constexpr float kNeckHalfWidth = 4.5_mm;
-constexpr float kNeckTop = 12_mm;
-constexpr float kLipHalfWidth = kNeckHalfWidth + 0.6_mm;
-constexpr float kLipTop = kNeckTop + 1_mm;
-constexpr float kLipRadius = (kLipTop - kNeckTop) / 2;
-constexpr float kCorkBottom = 10_mm;
-constexpr float kCorkTop = 17_mm;
-constexpr float kCorkLipHalfWidth = 4.2_mm;
-constexpr float kCorkTopHalfWidth = 4.6_mm;
-constexpr float kCorkCornerRadius = 0.6_mm;
-constexpr float kCorkShadowSide = 1_mm;
-constexpr float kCorkBottomHalfWidth =
-    kCorkLipHalfWidth -
-    (kLipTop - kCorkBottom) * (kCorkTopHalfWidth - kCorkLipHalfWidth) / (kCorkTop - kLipTop);
-constexpr float kGlassThickness = 0.3_mm;
+constexpr float kFlaskHeight = 36_mm;
+constexpr float kSilhouetteAlpha = 0.1f;
+constexpr float kSilhouetteTolerance = 0.1_mm;
+constexpr int kSilhouetteRoundingPasses = 2;
+constexpr float kInsideSampleSpacing = 0.1_mm;
+constexpr float kInsideTolerance = 0.01_mm;
+constexpr float kMinGlassWall = 0.4_mm;
+constexpr float kWallSdfTexel = 0.2_mm;
 
-constexpr Vec2 kCone = {kNeckHalfWidth - kBottomHalfWidth, kNeckBottom - kBottom};
-constexpr Rect kGlassBounds = {-kBottomHalfWidth, kBottom, kBottomHalfWidth, kLipTop};
-constexpr Rect kCorkBounds = {-kCorkTopHalfWidth, kCorkBottom, kCorkTopHalfWidth, kCorkTop};
-constexpr Rect kInsideBounds = {-kBottomHalfWidth + kGlassThickness, kBottom + kGlassThickness,
-                                kBottomHalfWidth - kGlassThickness, kCorkBottom};
-
-constexpr int kParticles = 256;
+constexpr int kParticles = 384;
 constexpr int kMaxPairs = kParticles * 16;
 constexpr float kStepTime = 1 / 360.f;
 constexpr Vec2 kGravity = {0, -1.2_m};
@@ -79,7 +54,6 @@ constexpr float kLatticeSpacing = 0.78_mm;
 constexpr float kInteractionRadius = 2_mm;
 constexpr float kSurfaceDistance = 0.75_mm;
 constexpr float kWallDistance = 0.4_mm;
-static const SinCos kWallPointAngle = 15_deg;
 constexpr float kParallelWallSine = 0.1f;
 constexpr float kReferenceDensity = 2.12f;
 constexpr float kStiffness = 40_m;
@@ -94,29 +68,16 @@ constexpr float kSettledSpeed = 4_mm;
 constexpr float kSheenShear = 20_mm;
 constexpr float kSheenRiseTime = 0.05f;
 constexpr float kSheenFadeTime = 0.6f;
-constexpr float kSettleTime = 2.1f;
+constexpr float kSettleTime = 3.f;
 
 constexpr float kMaxTickTime = 1 / 30.f;
 constexpr float kJumpSpeed = 2_m;
 constexpr float kLevelRiseTime = 0.5f;
 constexpr float kLevelFallTime = 0.1f;
-constexpr Vec2 kLiquidCenter = {0, -12_mm};
+constexpr Vec2 kLiquidCenter = {0, -11_mm};
 constexpr float kSpriteRadius = 1.6_mm;
 constexpr float kSpritePeak = 0.55f;
 constexpr int kSpriteSize = 64;
-constexpr float kDrawBoundsOutset = 0.5_mm;
-constexpr float kGlassPatchResolution = 12 / 1_mm;
-constexpr float kCorkPatchResolution = 24 / 1_mm;
-
-constexpr SkColor4f kGlassTint = "#203c35"_color4f;
-constexpr SkColor4f kGlassEdge = "#0e1f1b"_color4f;
-constexpr SkColor4f kCoolLight = "#d7ecff"_color4f;
-constexpr SkColor4f kLiquidLight = "#8ccba5"_color4f;
-constexpr SkColor4f kCorkLight = "#dcb987"_color4f;
-constexpr SkColor4f kCork = "#b88a58"_color4f;
-constexpr SkColor4f kCorkShade = "#5a391e"_color4f;
-constexpr SkColor4f kCorkReflection = "#a07a52"_color4f;
-constexpr SkColor4f kCorkPore = "#4e3018"_color4f;
 
 static Interface Proto(StrView name) {
   auto* proto = prototypes ? prototypes->Find(name) : nullptr;
@@ -145,103 +106,147 @@ static void FillPipelinesMenu(Interface self, Interface::Table&, Menu& menu) {
   menu.Place(S, Proto("pipewire:node"));
 }
 
-static float TanHalf(SinCos angle) { return (1 - (float)angle.cos) / (float)angle.sin; }
-
-static float ConeX(float y, float inset) {
-  return kBottomHalfWidth - inset * Length(kCone) / kCone.y + (y - kBottom) * kCone.x / kCone.y;
+static const SkMatrix& KritaToLocal() {
+  static const SkMatrix krita_to_local = [] {
+    float scale = kFlaskHeight / krita::flask::bg.height();
+    return SkMatrix::Scale(scale, scale);
+  }();
+  return krita_to_local;
 }
 
-static void AddGlassBody(ArcLine& outline, float neck_top, float inset) {
-  SinCos cone = SinCos::FromVec2(kCone);
-  SinCos shoulder = 90_deg - cone;
-  float corner_radius = kBottomCornerRadius - inset;
-  float shoulder_radius = kShoulderRadius + inset;
-  float neck_x = kNeckHalfWidth - inset;
-  Vec2 corner = {ConeX(kBottom + inset, inset), kBottom + inset};
-  Vec2 shoulder_point = {neck_x, kBottom + (neck_x - ConeX(kBottom, inset)) * kCone.y / kCone.x};
-  float corner_length = corner_radius * TanHalf(cone);
-  float shoulder_length = shoulder_radius * TanHalf(-shoulder);
-  float cone_length = Length(shoulder_point - corner) - corner_length - shoulder_length;
-  float neck_length = neck_top - shoulder_point.y - shoulder_length;
-  outline.MoveBy(neck_length);
-  outline.TurnConvex(shoulder, shoulder_radius);
-  outline.MoveBy(cone_length);
-  outline.TurnConvex(cone, corner_radius);
-  outline.MoveBy(2 * (corner.x - corner_length));
-  outline.TurnConvex(cone, corner_radius);
-  outline.MoveBy(cone_length);
-  outline.TurnConvex(shoulder, shoulder_radius);
-  outline.MoveBy(neck_length);
+static Rect PictureBounds() { return KritaToLocal().mapRect(krita::flask::bg.rect); }
+
+static const SkPath& Inside() {
+  static const SkPath inside = krita::flask::Inside().makeTransform(KritaToLocal());
+  return inside;
 }
 
-static ArcLine GlassOutline() {
-  ArcLine outline({-kCorkLipHalfWidth, kLipTop}, 180_deg);
-  outline.MoveBy(kLipHalfWidth - kLipRadius - kCorkLipHalfWidth);
-  outline.TurnConvex(180_deg, kLipRadius);
-  outline.MoveBy(kLipHalfWidth - kLipRadius - kNeckHalfWidth);
-  outline.TurnConvex(-90_deg, 0);
-  AddGlassBody(outline, kNeckTop, 0);
-  outline.TurnConvex(-90_deg, 0);
-  outline.MoveBy(kLipHalfWidth - kLipRadius - kNeckHalfWidth);
-  outline.TurnConvex(180_deg, kLipRadius);
-  outline.MoveBy(kLipHalfWidth - kLipRadius - kCorkLipHalfWidth);
-  return outline;
-}
-
-static ArcLine InsideOutline() {
-  ArcLine outline({-(kNeckHalfWidth - kGlassThickness), kCorkBottom}, -90_deg);
-  AddGlassBody(outline, kCorkBottom, kGlassThickness);
-  outline.TurnConvex(90_deg, 0);
-  outline.MoveBy(2 * (kNeckHalfWidth - kGlassThickness));
-  outline.TurnConvex(90_deg, 0);
-  return outline;
-}
-
-static float DistanceToWall(Vec2 point, Vec2& inward) {
-  static const Vec<Vec2> wall = [] {
-    const float step_radians = kWallPointAngle.ToRadians();
-    ArcLine inside = InsideOutline();
-    ArcLine::Iterator it(inside);
-    Vec<Vec2> points;
-    for (int i = 0; i < inside.types.size(); ++i) {
-      if (inside.types[i] == ArcLine::Type::Line) {
-        points.push_back(it.Position());
-        it.Advance(inside.segments[i].line.length);
-        continue;
-      }
-      auto& arc = inside.segments[i].arc;
-      float radians = fabsf(arc.ToRadians());
-      float length = fabsf(arc.radius) * radians;
-      if (length == 0) continue;
-      int steps = ceilf(radians / step_radians);
-      for (int step = 0; step < steps; ++step) {
-        points.push_back(it.Position());
-        it.Advance(length / steps);
+static Vec<Vec2> SimplifyPolygon(const Vec<Vec2>& points, float tolerance) {
+  int count = points.size();
+  Vec<Vec2> simplified = {points[0]};
+  int anchor = 0;
+  for (int end = 2; end <= count; ++end) {
+    Vec2 start = points[anchor];
+    Vec2 edge = points[end % count] - start;
+    for (int i = anchor + 1; i < end; ++i) {
+      Vec2 offset = points[i] - start;
+      if (Length(offset - edge * Saturate(VectorProjection(edge, offset))) > tolerance) {
+        anchor = end - 1;
+        simplified.push_back(points[anchor]);
+        break;
       }
     }
-    return points;
-  }();
+  }
+  return simplified;
+}
+
+static float DistanceToPolygon(const Vec<Vec2>& polygon, Vec2 point) {
   float closest_squared = INFINITY;
   bool inside = false;
-  Vec2 a = wall.back();
-  for (Vec2 b : wall) {
+  Vec2 a = polygon.back();
+  for (Vec2 b : polygon) {
     Vec2 edge = b - a;
     Vec2 offset = point - a;
-    Vec2 from_wall = offset - edge * Saturate(SegmentProjection(a, b, point));
-    float distance_squared = LengthSquared(from_wall);
-    if (distance_squared < closest_squared) {
-      closest_squared = distance_squared;
-      inward = distance_squared > 0 ? from_wall : Rotate90DegreesCounterClockwise(edge);
-    }
+    closest_squared = std::min(
+        closest_squared, LengthSquared(offset - edge * Saturate(VectorProjection(edge, offset))));
     if ((a.y > point.y) != (b.y > point.y) && (Cross(edge, offset) > 0) == (edge.y > 0)) {
       inside = !inside;
     }
     a = b;
   }
-  inward = Normalize(inward);
-  if (!inside) inward = -inward;
   float distance = sqrtf(closest_squared);
   return inside ? distance : -distance;
+}
+
+static const Vec<Vec2>& Silhouette() {
+  static const Vec<Vec2> silhouette = [] {
+    auto& image = *krita::flask::bg.image;
+    SkBitmap alpha;
+    alpha.allocPixels(SkImageInfo::MakeA8(image->dimensions()));
+    if (!image->readPixels(nullptr, alpha.pixmap(), 0, 0, SkImage::kDisallow_CachingHint)) {
+      FATAL << "Couldn't decode the bg layer of Flask.kra";
+    }
+    Vec<Vec2> outline, right;
+    for (int y = 0; y < alpha.height(); ++y) {
+      const uint8_t* row = alpha.getAddr8(0, y);
+      int begin = 0, end = alpha.width();
+      while (begin < end && row[begin] < kSilhouetteAlpha * 255) ++begin;
+      while (end > begin && row[end - 1] < kSilhouetteAlpha * 255) --end;
+      if (begin == end) continue;
+      outline.push_back(Vec2(begin, y + 0.5f));
+      right.push_back(Vec2(end, y + 0.5f));
+    }
+    outline.insert(outline.end(), right.rbegin(), right.rend());
+    SkMatrix texture_to_local = SkMatrix::Concat(KritaToLocal(), krita::flask::transform_bg);
+    for (Vec2& point : outline) point = texture_to_local.mapPoint(point);
+    outline = SimplifyPolygon(outline, kSilhouetteTolerance);
+    for (int pass = 0; pass < kSilhouetteRoundingPasses; ++pass) {
+      int count = outline.size();
+      Vec<Vec2> rounded;
+      for (int i = 0; i < count; ++i) {
+        Vec2 a = outline[i], b = outline[(i + 1) % count];
+        rounded.push_back(a * 0.75f + b * 0.25f);
+        rounded.push_back(a * 0.25f + b * 0.75f);
+      }
+      outline = rounded;
+    }
+    return outline;
+  }();
+  return silhouette;
+}
+
+static const SkBitmap& WallSdf() {
+  static const SkBitmap sdf = [] {
+    Vec<Vec2> inside_polygon;
+    {  // Inside polygon
+      SkPathMeasure measure(Inside(), true);
+      float length = measure.getLength();
+      int count = ceilf(length / kInsideSampleSpacing);
+      for (int i = 0; i < count; ++i) {
+        SkPoint position;
+        (void)measure.getPosTan(length * i / count, &position, nullptr);
+        inside_polygon.push_back(position);
+      }
+      inside_polygon = SimplifyPolygon(inside_polygon, kInsideTolerance);
+    }
+    Rect bounds = PictureBounds();
+    SkBitmap sdf;
+    sdf.allocPixels(SkImageInfo::Make(ceilf(bounds.Width() / kWallSdfTexel),
+                                      ceilf(bounds.Height() / kWallSdfTexel),
+                                      kR16_float_SkColorType, kOpaque_SkAlphaType));
+    for (int y = 0; y < sdf.height(); ++y) {
+      auto* row = static_cast<_Float16*>(sdf.getAddr(0, y));
+      for (int x = 0; x < sdf.width(); ++x) {
+        Vec2 point = {bounds.left + (x + 0.5f) * kWallSdfTexel,
+                      bounds.top - (y + 0.5f) * kWallSdfTexel};
+        float distance = std::min(DistanceToPolygon(inside_polygon, point),
+                                  DistanceToPolygon(Silhouette(), point) - kMinGlassWall);
+        row[x] = (_Float16)(distance / 1_mm);
+      }
+    }
+    sdf.setImmutable();
+    return sdf;
+  }();
+  return sdf;
+}
+
+static float DistanceToWall(Vec2 point, Vec2& inward) {
+  const SkBitmap& sdf = WallSdf();
+  Rect bounds = PictureBounds();
+  float u = (point.x - bounds.left) / kWallSdfTexel - 0.5f;
+  float v = (bounds.top - point.y) / kWallSdfTexel - 0.5f;
+  int x = std::clamp((int)floorf(u), 0, sdf.width() - 2);
+  int y = std::clamp((int)floorf(v), 0, sdf.height() - 2);
+  float fx = u - x, fy = v - y;
+  auto* upper_row = static_cast<const _Float16*>(sdf.getAddr(x, y));
+  auto* lower_row = static_cast<const _Float16*>(sdf.getAddr(x, y + 1));
+  float upper_left = upper_row[0], upper_right = upper_row[1];
+  float lower_left = lower_row[0], lower_right = lower_row[1];
+  float upper = std::lerp(upper_left, upper_right, fx);
+  float lower = std::lerp(lower_left, lower_right, fx);
+  inward = Normalize(
+      Vec2(std::lerp(upper_right - upper_left, lower_right - lower_left, fy), upper - lower));
+  return std::lerp(upper, lower, fy) * 1_mm;
 }
 
 struct BetaShelfToy : ObjectToy {
@@ -263,35 +268,18 @@ struct BetaShelfToy : ObjectToy {
   float level_weight = 1;
   float level = liquid.Level();
 
-  static inline RasterPatch glass_patch;
-  static inline RasterPatch cork_patch;
-
   BetaShelfToy(ui::Widget* parent, Object& obj) : ObjectToy(parent, obj) {}
 
   StrView Name() const override { return "BetaShelfToy"; }
 
   SkPath Shape() const override {
-    static const SkPath shape = [] {
-      Vec2 cork_side = {kCorkTopHalfWidth - kCorkLipHalfWidth, kCorkTop - kLipTop};
-      SinCos cork_corner = 180_deg - SinCos::FromVec2(cork_side);
-      float corner_length = kCorkCornerRadius * TanHalf(cork_corner);
-      float side_length = Length(cork_side) - corner_length;
-      ArcLine outline = GlassOutline();
-      outline.TurnConvex(-cork_corner, 0);
-      outline.MoveBy(side_length);
-      outline.TurnConvex(cork_corner, kCorkCornerRadius);
-      outline.MoveBy(2 * (kCorkTopHalfWidth - corner_length));
-      outline.TurnConvex(cork_corner, kCorkCornerRadius);
-      outline.MoveBy(side_length);
-      outline.TurnConvex(-cork_corner, 0);
-      return outline.ToPath();
-    }();
+    static const SkPath shape = SkPath::Polygon({&Silhouette()[0].sk, Silhouette().size()}, true);
     return shape;
   }
 
-  Optional<Rect> DrawBounds() const override {
-    return Rect(Shape().getBounds()).Outset(kDrawBoundsOutset);
-  }
+  RRect CoarseBounds() const override { return RRect::MakeSimple(PictureBounds(), 0); }
+
+  Optional<Rect> DrawBounds() const override { return PictureBounds(); }
 
   void TransformUpdated(time::Timer& timer) override { WakeAnimationAt(timer.last); }
 
@@ -336,31 +324,32 @@ struct BetaShelfToy : ObjectToy {
   }
 
   void Draw(SkCanvas& canvas) const override {
-    static const SkPath glass = GlassOutline().ToPath(false);
-    static const SkPath inside = InsideOutline().ToPath();
-
     {  // Liquid
       Status status;
       static auto effect = resources::CompileShader(embedded::assets_flask_liquid_sksl, status);
       if (!OK(status)) FATAL << status;
+      static const sk_sp<SkShader> wall_sdf = [] {
+        Rect bounds = PictureBounds();
+        SkMatrix texel_to_local =
+            SkMatrix::Scale(kWallSdfTexel, -kWallSdfTexel).postTranslate(bounds.left, bounds.top);
+        return SkImages::RasterFromBitmap(WallSdf())->makeRawShader(
+            SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kLinear),
+            texel_to_local);
+      }();
       SkMatrix local_to_device = canvas.getLocalToDeviceAs3x3();
       SkMatrix device_to_local;
       (void)local_to_device.invert(&device_to_local);
-      Rect bounds_px = local_to_device.mapRect(inside.getBounds());
+      Rect bounds_px = local_to_device.mapRect(Inside().getBounds());
       SkRuntimeEffectBuilder builder(effect);
       builder.uniform("iDeviceToLocal") = device_to_local;
       builder.uniform("iLevel") = level;
       builder.uniform("iLevelWeight") = level_weight;
       builder.uniform("iSpriteRadius") = kSpriteRadius;
-      builder.uniform("iConeHalfWidth") = ConeX(0, kGlassThickness);
-      builder.uniform("iConeSlope") = kCone.x / kCone.y;
-      builder.uniform("iInsideBottom") = kInsideBounds.bottom;
-      builder.uniform("iInsideNeckHalfWidth") = kNeckHalfWidth - kGlassThickness;
-      builder.uniform("iCorkBottom") = kCorkBottom;
+      builder.uniform("iInsideBottom") = Rect(Inside().getBounds()).bottom;
+      builder.child("iWallSdf") = wall_sdf;
       SkPaint paint;
       paint.setImageFilter(SkImageFilters::RuntimeShader(builder, "iParticles", nullptr));
       canvas.save();
-      canvas.clipPath(inside, true);
       canvas.resetMatrix();
       canvas.saveLayer(SkCanvas::SaveLayerRec(&bounds_px.sk, &paint, SkCanvas::kF16ColorType));
       if (level_weight < 1) {
@@ -396,323 +385,10 @@ struct BetaShelfToy : ObjectToy {
       canvas.restore();
     }
 
-    {  // Cork
-      static const SkPath cork = [] {
-        SkPathBuilder builder;
-        builder.moveTo(-kCorkBottomHalfWidth, kCorkBottom);
-        builder.lineTo(kCorkBottomHalfWidth, kCorkBottom);
-        builder.arcTo({kCorkTopHalfWidth, kCorkTop}, {0, kCorkTop}, kCorkCornerRadius);
-        builder.arcTo({-kCorkTopHalfWidth, kCorkTop}, {-kCorkBottomHalfWidth, kCorkBottom},
-                      kCorkCornerRadius);
-        builder.close();
-        return builder.detach();
-      }();
-      canvas.save();
-      canvas.clipPath(cork, true);
-      SkISize patch_size(roundf(kCorkBounds.Width() * kCorkPatchResolution),
-                         roundf(kCorkBounds.Height() * kCorkPatchResolution));
-      cork_patch.DrawCached(canvas, kCorkBounds, patch_size, [](SkCanvas& canvas) {
-        SkPoint shading_pts[] = {kCorkBounds.LeftCenter(), kCorkBounds.RightCenter()};
-        SkColor4f shading_colors[] = {kCork, kCorkLight, kCorkLight,
-                                      kCork, kCorkShade, kCorkReflection};
-        float shading_positions[] = {0, 0.25f, 0.38f, 0.62f, 0.88f, 1};
-        SkPaint cork_shading;
-        cork_shading.setShader(SkShaders::LinearGradient(
-            shading_pts,
-            SkGradient{SkGradient::Colors{shading_colors, shading_positions, SkTileMode::kClamp},
-                       {}}));
-        canvas.drawPaint(cork_shading);
-
-        XorShift32 rng;
-        rng.state = 0x9e3779b9;
-        auto DrawPore = [&](Vec2 center, Vec2 size, SkColor4f color) {
-          Rect bounds = Rect::MakeCenter(center, size.x, size.y);
-          SkMatrix pore_matrix = SkMatrix::RectToRect(Rect::MakeCircleR(1), bounds);
-          SkColor4f colors[] = {color, color.withAlpha(color.fA * 0.6f), color.withAlpha(0)};
-          float positions[] = {0, 0.5f, 1};
-          SkPaint paint;
-          paint.setShader(SkShaders::RadialGradient(
-              {0, 0}, 1, SkGradient{SkGradient::Colors{colors, positions, SkTileMode::kClamp}, {}},
-              &pore_matrix));
-          canvas.drawOval(bounds, paint);
-        };
-        for (int i = 0; i < 1000; ++i) {
-          Vec2 center(rng.RollFloat(kCorkBounds.left, kCorkBounds.right),
-                      rng.RollFloat(kCorkBounds.bottom, kCorkBounds.top));
-          float size = rng.RollFloat(0.08_mm, 0.19_mm);
-          bool dark = rng.Roll() % 2;
-          float alpha = dark ? rng.RollFloat(0.1f, 0.25f) : rng.RollFloat(0.15f, 0.35f);
-          if (!dark && center.x > kCorkShadowSide) continue;
-          DrawPore(center, {size, size}, (dark ? kCorkPore : kCorkLight).withAlpha(alpha));
-        }
-        for (int i = 0; i < 220; ++i) {
-          Vec2 center(rng.RollFloat(kCorkBounds.left, kCorkBounds.right),
-                      rng.RollFloat(kCorkBounds.bottom, kCorkBounds.top));
-          float size = rng.RollFloat(0.08_mm, 0.22_mm);
-          DrawPore(center, {size * rng.RollFloat(1.5f, 3.5f), size},
-                   kCorkPore.withAlpha(rng.RollFloat(0.2f, 0.5f)));
-        }
-
-        SkPoint contact_pts[] = {Vec2(0, kLipTop), Vec2(0, kLipTop + 0.5_mm)};
-        SkColor4f contact_colors[] = {kCorkPore.withAlpha(0.22f), kCorkPore.withAlpha(0)};
-        SkPaint contact_shadow;
-        contact_shadow.setShader(SkShaders::LinearGradient(
-            contact_pts, SkGradient{SkGradient::Colors{contact_colors, SkTileMode::kClamp}, {}}));
-        canvas.drawRect(Rect{kCorkBounds.left, kLipTop, kCorkBounds.right, kLipTop + 0.5_mm},
-                        contact_shadow);
-
-        SkPoint top_pts[] = {Vec2(0, kCorkTop), Vec2(0, kCorkTop - 0.8_mm)};
-        SkColor4f top_colors[] = {kCorkLight.withAlpha(0.6f), kCorkLight.withAlpha(0)};
-        SkPaint top_light;
-        top_light.setShader(SkShaders::LinearGradient(
-            top_pts, SkGradient{SkGradient::Colors{top_colors, SkTileMode::kClamp}, {}}));
-        canvas.drawRect(Rect{kCorkBounds.left, kCorkTop - 0.8_mm, kCorkBounds.right, kCorkTop},
-                        top_light);
-
-        return SkPath();
-      });
-      canvas.restore();
-    }
-
-    {  // Glass
-      float pixel = 1 / canvas.getLocalToDeviceAs3x3().mapRadius(1);
-      auto DrawStroke = [&](const SkPath& path, const SkPaint& paint) {
-        float width = paint.getStrokeWidth();
-        if (width >= pixel) {
-          canvas.drawPath(path, paint);
-          return;
-        }
-        SkPaint widened = paint;
-        widened.setStrokeWidth(pixel);
-        widened.setAlphaf(paint.getAlphaf() * width / pixel);
-        canvas.drawPath(path, widened);
-      };
-      canvas.save();
-      canvas.clipPath(glass, true);
-      SkISize patch_size(roundf(kGlassBounds.Width() * kGlassPatchResolution),
-                         roundf(kGlassBounds.Height() * kGlassPatchResolution));
-      glass_patch.DrawCached(canvas, kGlassBounds, patch_size, [](SkCanvas& canvas) {
-        canvas.clipPath(glass, true);
-        SkPaint haze;
-        haze.setColor4f(SkColors::kWhite.withAlpha(0.04f));
-        canvas.drawPaint(haze);
-
-        canvas.save();
-        canvas.clipRect(Rect{kGlassBounds.left, kBottom, kGlassBounds.right, kNeckTop});
-        SkPaint edge_tint;
-        edge_tint.setColor4f(kGlassTint.withAlpha(0.2f));
-        edge_tint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.35_mm));
-        canvas.drawPath(glass.makeToggleInverseFillType(), edge_tint);
-        canvas.save();
-        canvas.translate(-0.5_mm, 0.5_mm);
-        edge_tint.setColor4f(kGlassTint.withAlpha(0.17f));
-        edge_tint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.7_mm));
-        canvas.drawPath(glass.makeToggleInverseFillType(), edge_tint);
-        canvas.restore();
-        canvas.restore();
-
-        Vec2 left_cone = {-kCone.x, kCone.y};
-        Vec2 inward = Normalize(Rotate90DegreesClockwise(left_cone));
-        auto LeftWallPoint = [&](float along, float offset) {
-          return Vec2(-kBottomHalfWidth, kBottom) + left_cone * along + inward * offset;
-        };
-        struct {
-          Vec2 start;
-          Vec2 end;
-          float width;
-          float blur;
-          SkColor4f color;
-          float end_alpha;
-          bool mirrored;
-        } bands[] = {
-            {LeftWallPoint(0.06f, kGlassThickness + 0.05_mm),
-             LeftWallPoint(0.9f, kGlassThickness + 0.05_mm), 1.9_mm, 0.06_mm, SkColors::kWhite, 0,
-             false},
-            {LeftWallPoint(0.08f, kGlassThickness + 1.6_mm),
-             LeftWallPoint(0.85f, kGlassThickness + 1.6_mm), 3.5_mm, 0.8_mm,
-             SkColors::kWhite.withAlpha(0.14f), 0, false},
-            {LeftWallPoint(0.1f, kGlassThickness), LeftWallPoint(0.9f, kGlassThickness), 1.2_mm,
-             0.15_mm, kCoolLight.withAlpha(0.1f), 0, true},
-            {{-kNeckHalfWidth + kGlassThickness + 0.4_mm, kNeckBottom + 1.5_mm},
-             {-kNeckHalfWidth + kGlassThickness + 0.4_mm, kNeckTop},
-             0.5_mm,
-             0.1_mm,
-             SkColors::kWhite.withAlpha(0.6f),
-             0.4f,
-             false},
-            {{-kNeckHalfWidth + kGlassThickness, kNeckBottom + 1_mm},
-             {-kNeckHalfWidth + kGlassThickness, kNeckTop},
-             1.2_mm,
-             0.15_mm,
-             kCoolLight.withAlpha(0.1f),
-             0,
-             true},
-        };
-        for (auto& band : bands) {
-          Vec2 delta = band.end - band.start;
-          float length = Length(delta);
-          SkPoint across_pts[] = {{0, 0}, {0, -band.width}};
-          SkColor4f across_colors[] = {band.color, band.color.withAlpha(band.color.fA * 0.4f),
-                                       band.color.withAlpha(0)};
-          float across_positions[] = {0, 0.2f, 1};
-          SkPoint along_pts[] = {{0, 0}, {length, 0}};
-          SkColor4f along_colors[] = {SkColors::kWhite.withAlpha(0), SkColors::kWhite,
-                                      SkColors::kWhite, SkColors::kWhite.withAlpha(band.end_alpha)};
-          float along_positions[] = {0, 0.25f, 0.7f, 1};
-          SkPaint paint;
-          paint.setShader(SkShaders::Blend(
-              SkBlendMode::kDstIn,
-              SkShaders::LinearGradient(
-                  across_pts,
-                  SkGradient{
-                      SkGradient::Colors{across_colors, across_positions, SkTileMode::kClamp}, {}}),
-              SkShaders::LinearGradient(
-                  along_pts,
-                  SkGradient{SkGradient::Colors{along_colors, along_positions, SkTileMode::kClamp},
-                             {}})));
-          paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, band.blur));
-          canvas.save();
-          if (band.mirrored) canvas.scale(-1, 1);
-          canvas.translate(band.start.x, band.start.y);
-          canvas.rotate(SinCos::FromVec2(delta, length).ToDegrees());
-          canvas.drawRect(Rect{0, -band.width, length, 0}, paint);
-          canvas.restore();
-        }
-
-        {  // Lip
-          SkPaint ends;
-          ends.setColor4f(kGlassTint.withAlpha(0.06f));
-          canvas.drawRect(Rect{-kLipHalfWidth, kNeckTop, -kCorkLipHalfWidth, kLipTop}, ends);
-          canvas.drawRect(Rect{kCorkLipHalfWidth, kNeckTop, kLipHalfWidth, kLipTop}, ends);
-
-          SkPoint top_pts[] = {Vec2(-kLipHalfWidth, 0), Vec2(kLipHalfWidth, 0)};
-          SkColor4f top_colors[] = {SkColors::kWhite.withAlpha(0.6f),
-                                    SkColors::kWhite.withAlpha(0.35f),
-                                    SkColors::kWhite.withAlpha(0.1f)};
-          float top_positions[] = {0.05f, 0.45f, 1};
-          SkPaint top_line;
-          top_line.setShader(SkShaders::LinearGradient(
-              top_pts,
-              SkGradient{SkGradient::Colors{top_colors, top_positions, SkTileMode::kClamp}, {}}));
-          top_line.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.04_mm));
-          canvas.drawRect(Rect{-kLipHalfWidth, kLipTop - 0.28_mm, kLipHalfWidth, kLipTop - 0.14_mm},
-                          top_line);
-
-          SkPaint underside;
-          underside.setColor4f(kGlassEdge.withAlpha(0.45f));
-          underside.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.04_mm));
-          canvas.drawRect(Rect{-kLipHalfWidth, kNeckTop, kLipHalfWidth, kNeckTop + 0.14_mm},
-                          underside);
-
-          SkPaint end_light;
-          end_light.setStyle(SkPaint::kStroke_Style);
-          end_light.setStrokeWidth(0.1_mm);
-          end_light.setColor4f(SkColors::kWhite.withAlpha(0.65f));
-          end_light.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.03_mm));
-          SkPaint end_shadow = end_light;
-          end_shadow.setColor4f(kGlassEdge.withAlpha(0.35f));
-          SkPaint spot;
-          spot.setColor4f(SkColors::kWhite.withAlpha(0.6f));
-          spot.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.06_mm));
-          for (float side : {-1.f, 1.f}) {
-            Vec2 center = {side * (kLipHalfWidth - kLipRadius), kNeckTop + kLipRadius};
-            Rect arc = Rect::MakeCenter(center, 2 * kLipRadius - 0.2_mm, 2 * kLipRadius - 0.2_mm);
-            canvas.drawArc(arc, 95, 90, false, end_light);
-            canvas.drawArc(arc, 275, 90, false, end_shadow);
-            canvas.drawOval(Rect::MakeCenter(center + Vec2(-0.15_mm, 0.15_mm), 0.3_mm, 0.18_mm),
-                            spot);
-          }
-        }
-
-        struct {
-          Rect bounds;
-          SkColor4f color;
-        } lobes[] = {
-            {Rect::MakeCenter({-1_mm, kInsideBounds.bottom - 0.1_mm}, 19_mm, 1.2_mm),
-             kLiquidLight.withAlpha(0.55f)},
-            {Rect::MakeCenter({-2.5_mm, kBottom + 0.25_mm}, 11_mm, 0.5_mm),
-             SkColors::kWhite.withAlpha(0.5f)},
-        };
-        for (auto& lobe : lobes) {
-          SkColor4f lobe_colors[] = {lobe.color, lobe.color.withAlpha(0)};
-          SkMatrix lobe_matrix = SkMatrix::RectToRect(Rect::MakeCircleR(1), lobe.bounds);
-          SkPaint paint;
-          paint.setShader(SkShaders::RadialGradient(
-              {0, 0}, 1, SkGradient{SkGradient::Colors{lobe_colors, SkTileMode::kClamp}, {}},
-              &lobe_matrix));
-          canvas.drawOval(lobe.bounds, paint);
-        }
-
-        SkPaint inside_edge;
-        inside_edge.setStyle(SkPaint::kStroke_Style);
-        inside_edge.setStrokeWidth(0.15_mm);
-        inside_edge.setColor4f(kGlassEdge.withAlpha(0.3f));
-        inside_edge.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.08_mm));
-        canvas.save();
-        canvas.clipRect(Rect{kGlassBounds.left, kBottom, kGlassBounds.right, kBottom + 3_mm});
-        canvas.drawPath(inside, inside_edge);
-        canvas.restore();
-        return SkPath();
-      });
-      canvas.restore();
-
-      static const SkPaint edge = [] {
-        SkPoint pts[] = {kGlassBounds.TopLeftCorner(), kGlassBounds.BottomRightCorner()};
-        SkColor4f colors[] = {kGlassEdge.withAlpha(0.15f), kGlassEdge.withAlpha(0.22f),
-                              kGlassEdge.withAlpha(0.28f)};
-        float positions[] = {0.2f, 0.55f, 0.9f};
-        SkPaint paint;
-        paint.setAntiAlias(true);
-        paint.setStyle(SkPaint::kStroke_Style);
-        paint.setStrokeWidth(0.12_mm);
-        paint.setShader(SkShaders::LinearGradient(
-            pts, SkGradient{SkGradient::Colors{colors, positions, SkTileMode::kClamp}, {}}));
-        return paint;
-      }();
-      DrawStroke(glass, edge);
-
-      static const SkPath edge_light_path = [] {
-        constexpr float kEdgeLightInset = 0.22_mm;
-        ArcLine outline({-(kNeckHalfWidth - kEdgeLightInset), kNeckTop}, -90_deg);
-        AddGlassBody(outline, kNeckTop, kEdgeLightInset);
-        return outline.ToPath(false);
-      }();
-      static const SkPaint edge_light = [] {
-        SkColor4f colors[] = {SkColors::kWhite.withAlpha(0.12f), SkColors::kWhite.withAlpha(0.15f),
-                              SkColors::kWhite.withAlpha(0.2f),  SkColors::kWhite.withAlpha(0.72f),
-                              SkColors::kWhite.withAlpha(0.65f), SkColors::kWhite.withAlpha(0.25f),
-                              SkColors::kWhite.withAlpha(0),     SkColors::kWhite.withAlpha(0),
-                              SkColors::kWhite.withAlpha(0.18f), SkColors::kWhite.withAlpha(0.12f)};
-        float positions[] = {0, 0.2f, 0.29f, 0.34f, 0.4f, 0.55f, 0.62f, 0.83f, 0.9f, 1};
-        SkPaint paint;
-        paint.setAntiAlias(true);
-        paint.setStyle(SkPaint::kStroke_Style);
-        paint.setStrokeWidth(0.12_mm);
-        paint.setShader(SkShaders::SweepGradient(
-            Vec2(0, -4_mm),
-            SkGradient{SkGradient::Colors{colors, positions, SkTileMode::kClamp}, {}}));
-        return paint;
-      }();
-      DrawStroke(edge_light_path, edge_light);
-
-      static const SkPaint inside_light = [] {
-        SkPoint pts[] = {kGlassBounds.LeftCenter(), kGlassBounds.RightCenter()};
-        SkColor4f colors[] = {SkColors::kWhite.withAlpha(0), SkColors::kWhite.withAlpha(0),
-                              SkColors::kWhite.withAlpha(0.3f)};
-        float positions[] = {0, 0.6f, 0.95f};
-        SkPaint paint;
-        paint.setAntiAlias(true);
-        paint.setStyle(SkPaint::kStroke_Style);
-        paint.setStrokeWidth(0.1_mm);
-        paint.setShader(SkShaders::LinearGradient(
-            pts, SkGradient{SkGradient::Colors{colors, positions, SkTileMode::kClamp}, {}}));
-        return paint;
-      }();
-      canvas.save();
-      canvas.clipRect(Rect{kGlassBounds.left, kBottom, kGlassBounds.right, kBottom + 3_mm});
-      DrawStroke(inside, inside_light);
-      canvas.restore();
-    }
+    canvas.save();
+    canvas.concat(KritaToLocal());
+    krita::flask::bg.draw(canvas);
+    canvas.restore();
   }
 
   void FillMenu(ui::Pointer& pointer, Menu& menu) override {
@@ -730,12 +406,13 @@ struct BetaShelfToy : ObjectToy {
 
 const BetaShelfToy::Liquid& BetaShelfToy::SettledLiquid() {
   static const Liquid settled = [] {
+    Rect bounds = Inside().getBounds();
     Liquid liquid = {};
     int count = 0;
     for (int row = 0; count < kParticles; ++row) {
-      float y = kInsideBounds.bottom + kWallDistance + row * kLatticeSpacing * sqrtf(3) / 2;
-      for (float x = kInsideBounds.left + (row % 2) * kLatticeSpacing / 2;
-           x < kInsideBounds.right && count < kParticles; x += kLatticeSpacing) {
+      float y = bounds.bottom + kWallDistance + row * kLatticeSpacing * sqrtf(3) / 2;
+      for (float x = bounds.left + (row % 2) * kLatticeSpacing / 2;
+           x < bounds.right && count < kParticles; x += kLatticeSpacing) {
         Vec2 inward;
         if (DistanceToWall({x, y}, inward) < kWallDistance) continue;
         liquid.position[count] = {x, y};
@@ -776,24 +453,25 @@ animation::Progress BetaShelfToy::Liquid::Simulate(float delta_time, Vec2 target
         position[i] += velocity[i] * kStepTime;
       }
     }
-    static_assert(kParticles <= 256);
-    uint8_t pairs[kMaxPairs][2];
+    static_assert(kParticles <= 1 << 16);
+    uint16_t pairs[kMaxPairs][2];
     int pair_count = 0;
     {  // Pairs
-      constexpr int kColumns = (int)(kInsideBounds.Width() / kInteractionRadius) + 1;
-      constexpr int kRows = (int)(kInsideBounds.Height() / kInteractionRadius) + 1;
+      constexpr int kColumns = (int)(kFlaskHeight / kInteractionRadius) + 1;
+      constexpr int kRows = kColumns;
+      Rect bounds = Inside().getBounds();
       int cell[kParticles];
       int cell_end[kColumns * kRows] = {};
       for (int i = 0; i < kParticles; ++i) {
-        int column = std::clamp((int)((position[i].x - kInsideBounds.left) / kInteractionRadius), 0,
-                                kColumns - 1);
-        int row = std::clamp((int)((position[i].y - kInsideBounds.bottom) / kInteractionRadius), 0,
-                             kRows - 1);
+        int column =
+            std::clamp((int)((position[i].x - bounds.left) / kInteractionRadius), 0, kColumns - 1);
+        int row =
+            std::clamp((int)((position[i].y - bounds.bottom) / kInteractionRadius), 0, kRows - 1);
         cell[i] = row * kColumns + column;
         ++cell_end[cell[i]];
       }
       for (int c = 1; c < kColumns * kRows; ++c) cell_end[c] += cell_end[c - 1];
-      uint8_t sorted[kParticles];
+      uint16_t sorted[kParticles];
       int fill[kColumns * kRows];
       for (int c = 0; c < kColumns * kRows; ++c) fill[c] = c ? cell_end[c - 1] : 0;
       for (int i = 0; i < kParticles; ++i) sorted[fill[cell[i]]++] = i;

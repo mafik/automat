@@ -175,15 +175,13 @@ regression in this design.
 The Windows build follows the same intent with PE mechanics. The toolchain is clang with the
 MSVC ABI and lld-link; every library is a locally built static archive, linked by explicit
 path or through the defaultlib directives embedded in object files. The shared library
-dependencies are operating-system DLLs plus the delay-loaded tensorflow.dll
-(`src/tensorflow.py`). The C runtime is linked statically, including the UCRT, because an
+dependencies are operating-system DLLs.
+The C runtime is linked statically, including the UCRT, because an
 object file can replace the allocation functions of the static UCRT and cannot replace those
 that ucrtbase.dll exports. mimalloc's object (`src/mimalloc.py`) defines them, so the
 executable contains no allocator of the UCRT. The debug variant is the exception: mimalloc's
 static override does not compile against the debug CRT, so debug binaries allocate through the
-CRT. tensorflow.dll allocates from ucrtbase and the executable from mimalloc, so a C++ object
-that one module allocates and the other frees is not supported. 128-bit
-arithmetic helpers that the MSVC runtime lacks come from compiler-rt's builtins archive.
+CRT. 128-bit arithmetic helpers that the MSVC runtime lacks come from compiler-rt's builtins archive.
 
 Clang emits CodeView debug information and every variant links with `-Wl,/debug`, which
 merges the CodeView from all objects into automat.pdb next to the executable; error

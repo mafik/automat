@@ -9,13 +9,12 @@
 namespace automat::library {
 
 extern constinit Interface::Table kFfmpegMenu;
-extern constinit Interface::Table kTensorFlowMenu;
 extern constinit Interface::Table kPipelinesMenu;
 
 struct BetaShelf : Object {
   StrView Name() const override { return "Beta"; }
   Ptr<Object> OnClone() const override { return MAKE_PTR(BetaShelf, *this); }
-  INTERFACES(kFfmpegMenu, kTensorFlowMenu, kPipelinesMenu);
+  INTERFACES(kFfmpegMenu, kPipelinesMenu);
   std::unique_ptr<ObjectToy> MakeToy(ui::Widget* parent) override;
 };
 

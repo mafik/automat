@@ -98,7 +98,7 @@ carries one object drawn as a flask (src/library_beta_shelf.cpp, described in
 `docs/parrots/Beta Flask.md`), and its bubble menu offers the parrot-made objects, grouped by library
 (Program Launcher, File, Memory Scanner and, on Windows, App Window
 directly; GStreamer, FFmpeg,
-GEGL, PipeWire and TensorFlow under a Pipelines group). Right-clicking any toolbar button opens
+GEGL and PipeWire under a Pipelines group). Right-clicking any toolbar button opens
 its object's bubble menu, so the shelf is usable without dragging it onto
 the board first. Because the shelf sits at the window's bottom edge, its
 menu groups prefer upward directions, keeping the sub-menu rings inside the

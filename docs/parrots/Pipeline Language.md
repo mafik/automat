@@ -1,7 +1,7 @@
 # Pipeline Language
 
 This document is the design for representing pipeline libraries inside
-Automat: GStreamer, PipeWire, FFmpeg (libav), GEGL, TensorFlow, and UNIX
+Automat: GStreamer, PipeWire, FFmpeg (libav), GEGL, and UNIX
 pipes. The design has three primary use cases, in priority order: a user drops a single block on the
 board and learns what it does by experimenting with it; a user browses the
 available blocks and can tell quickly what each one is for; a user
@@ -36,7 +36,7 @@ broken where a better layout exists.
 
 **Formats are printed in each library's own notation.** The text at a
 connection is `video/x-raw(memory:DMABuf) format=NV12 1280x720`,
-`R'G'B'A u8`, `f32[?,224,224,3]`, or `S16LE 2ch 48000Hz` — never a
+`R'G'B'A u8`, or `S16LE 2ch 48000Hz` — never a
 paraphrase. The native notation is precise, it teaches the library, and
 for GStreamer the caps features already state the memory type, which is
 all the zero-copy information, in the library's own notation.
@@ -96,8 +96,6 @@ the pipeline. Each domain has a standard preview:
   choice; the minimum useful size shows one line of text or one level
   bar.
 - Images: the image itself, unchanged.
-- Tensors: dtype, shape, device, and min/mean/max, with a small heat
-  strip for two-dimensional slices.
 - Compressed media: stream description (codec, resolution, bit rate) and
   position, because encoded bytes shown as pixels would misrepresent the
   data.
@@ -114,22 +112,20 @@ pidfd_getfd; the blocked side of a pipe from /proc/pid/syscall and
 /proc/pid/wchan; per-Program Launcher byte totals from /proc/pid/io (rchar and
 wchar), shown on the Program Launcher itself because they are process
 properties; FFmpeg progress from packet pts against the stream duration;
-GEGL progress from GeglProcessor's progress value; tf.data throughput
-from element counts.
+GEGL progress from GeglProcessor's progress value.
 
 **Tap.** An action on any stream connection or port that copies one
 buffer out and turns it into an ordinary board object: a video frame
-becomes an image on a paper, audio becomes a clip, a tensor becomes a
-tensor object, text becomes a text object. The copy uses the library's
-sanctioned mechanism: an appsink pulling one sample in GStreamer, a
-short pw_stream capture in PipeWire, the frame the decoder already
-produced in libav, gegl_node_blit in GEGL, Dataset.take(1) in tf.data,
+becomes an image on a paper, audio becomes a clip, text becomes a text
+object. The copy uses the library's sanctioned mechanism: an appsink
+pulling one sample in GStreamer, a short pw_stream capture in PipeWire,
+the frame the decoder already produced in libav, gegl_node_blit in GEGL,
 tee(2) on a byte pipe. Taps connect streaming to the rest of Automat: a tapped frame can
 feed Threshold like any other image.
 
 **Adapter.** A block that converts between formats or memory types:
-videoconvert, audioresample, hwdownload, a babl conversion, a
-tf.cast. When two ports cannot agree on a format, Automat proposes the
+videoconvert, audioresample, hwdownload, a babl conversion. When two
+ports cannot agree on a format, Automat proposes the
 adapters that would make the link work, ranked the way the library ranks
 them (GstElementFactory rank; the converters libavfilter would
 auto-insert). Accepting the proposal places the adapter as a real block.
@@ -191,10 +187,6 @@ on the library; each library has a real mechanism for it.
   streams and grow without end. Volume and mute are instruments backed
   by SPA Props. Automat runs as root and talks to the daemon directly;
   no portals are involved.
-- **A TensorFlow operation or layer** computes eagerly. Pointed at a
-  tensor object, it produces its output tensor immediately and keeps it
-  current when the input changes. Alone, it shows its signature
-  (input/output dtypes and shapes, parameter counts).
 - **A UNIX command** is the existing Program Launcher object with three new
   ports: stdin on top, stdout at the bottom, stderr as a smaller
   separate output. While stdin is unconnected, the face offers a text
@@ -211,7 +203,7 @@ library is a shelf, and the shelf uses the library's own taxonomy,
 because that grouping is the library authors' curation: GStreamer klass
 strings ("Source/Video", "Codec/Decoder/Video", "Filter/Effect/Audio"),
 GEGL categories, PipeWire media.class values, FFmpeg's
-codec/filter/muxer registries, Keras layer families.
+codec/filter/muxer registries.
 
 The GStreamer shelf exists (src/library_gstreamer.cpp, GStreamerShelfToy):
 every factory compiled into the static build registers as a prototype, and
@@ -255,8 +247,8 @@ points at the ports that can accept it, dropping in radius connects,
 or the user drags a connection between ports explicitly. Compatibility
 is computed with the library's own negotiation primitives (caps
 intersection in GStreamer, EnumFormat pod intersection in PipeWire,
-query_formats in libavfilter, dtype and shape rules in TensorFlow; babl
-converts any image format, and byte pipes accept anything).
+query_formats in libavfilter; babl converts any image format, and byte
+pipes accept anything).
 
 When a link is made, negotiation runs and the fixed format appears as
 the format label at the connection. When a link cannot work, the label
@@ -283,9 +275,6 @@ Editing a running pipeline follows each library's real rules:
   ("invalidated" signal) and the previews repaint as regions recompute
   ("computed" signal) — the repaint sweeping across the paper is real
   progress, not decoration.
-- TensorFlow: eager objects recompute on change. A traced function
-  (tf.function) shows a "tracing" state on first run and after a shape
-  change, because retracing is a real cost.
 
 The hidden GStreamer container is managed under this activity: linking
 two blocks that were in different hidden pipelines merges them into one
@@ -308,8 +297,8 @@ special case: waylandsink or ximagesink content arrives through the
 existing surface path (dmabuf where negotiated) and the sink block's
 face is the actual video output.
 
-Queue blocks (GStreamer queue, appsrc/appsink boundaries, tf.data
-prefetch, the kernel buffer of a UNIX pipe) all show the same three
+Queue blocks (GStreamer queue, appsrc/appsink boundaries, the kernel
+buffer of a UNIX pipe) all show the same three
 facts: fill level against capacity, input rate, output rate. A full
 queue with a stalled consumer and a starved queue with a slow producer
 are the two failure shapes of every streaming system, and they are
@@ -323,7 +312,7 @@ A connection between blocks of different libraries is a bridge. Automat
 picks the cheapest real mechanism and shows which one it picked:
 
 1. Same process, same memory: reference passing (GStreamer appsink
-   handing buffers to a GEGL buffer, DLPack between tensor libraries).
+   handing buffers to a GEGL buffer).
    An ordinary connection.
 2. Different process or device, exportable memory: file-descriptor
    passing (dmabuf, memfd; DRM_PRIME frames mapping to VASurface via
@@ -331,8 +320,7 @@ picks the cheapest real mechanism and shows which one it picked:
    connection; the format label's memory annotation
    ((memory:DMABuf), AV_PIX_FMT_DRM_PRIME) states it.
 3. Otherwise: a conversion adapter with a visible throughput meter
-   (hwdownload, videoconvert, av_hwframe_transfer_data, host-device
-   tensor copies).
+   (hwdownload, videoconvert, av_hwframe_transfer_data).
 
 The user's optimization loop is: see the adapter, read the two format
 labels that made it necessary, and re-plumb (pick the decoder that
@@ -352,11 +340,11 @@ instead of hiding it:
   prints its quantum and rate ("1024/48000"); all nodes it drives show
   their busy time against that quantum, which is exactly what pw-top
   reports and shows directly which node is close to an xrun.
-- **Automat-driven**: FFmpeg codecs and filter graphs, GEGL processors,
-  TensorFlow steps, and tf.data iterators do nothing until called. These
-  blocks are driven by Automat's existing control flow: Run performs one
-  call (one send/receive round, one gegl_processor_work chunk, one
-  get_next), and Next chains, Timers, and loops schedule it. A media
+- **Automat-driven**: FFmpeg codecs, FFmpeg filter graphs, and GEGL
+  processors do nothing until called. These blocks are driven by
+  Automat's existing control flow: Run performs one call (one
+  send/receive round, one gegl_processor_work chunk), and Next chains,
+  Timers, and loops schedule it. A media
   player built from FFmpeg blocks is a Timer running a decode step at
   the frame rate — ordinary Automat, no new mechanism: a Timer and the
   driven block's Run, connected in a loop through their Next cables, fire
@@ -463,13 +451,6 @@ progress is a number, and the "computed"/"invalidated" signals drive the
 previews' progressive repaint. The paper is the data object at the
 chain's edges.
 
-**TensorFlow.** Tensors are data objects with dtype, shape, and device
-printed; operations and layers compute eagerly against them. tf.data
-pipelines preview their first element (Dataset.take(1)) so every stage
-shows real data immediately; prefetch stages are queue blocks. Device
-placement is part of the tensor's printed facts, and a host-device copy
-is an adapter, the same as any other memory-domain crossing.
-
 **UNIX.** The Program Launcher object gains stdio ports. A Program Launcher has two
 states: offline (no process) and online (running). The ports describe
 the offline state — they are recipe data, like the argv tiles. Start
@@ -566,22 +547,13 @@ tap) or through an explicitly inserted tee Program Launcher.
   its operations compiled in, plus their static GLib stack), like every
   other Automat dependency; only Vulkan and PipeWire come from the host,
   because they are the official interfaces to host drivers and services.
-  TensorFlow is the exception: it is embedded as upstream's official
-  self-contained shared library and loaded at runtime, because it is far
-  too large to justify a from-source static build and its bundled LLVM must
-  be kept away from Automat's own (see below).
 - A library's compute runtime must not collide with Automat's statically
   linked LLVM inside software Vulkan drivers. Two rules keep that true:
   runtimes are excluded at build time (GEGL is built with OpenCL disabled),
   and the binary must not export its statically linked symbols into the
   dynamic symbol table, where a dlopen'd driver would bind against them —
   gmodule's -Wl,--export-dynamic is stripped from every link
-  (src/glib.py StaticLibs). TensorFlow bundles its own LLVM, so its code is
-  never linked into Automat: the official library is embedded and loaded
-  privately at first use (src/tensorflow.py, src/tensorflow_runtime.cpp),
-  and Automat's C++ API calls late-bind to that loaded copy. The bundled
-  LLVM therefore stays inside the library, unable to clash with Automat's
-  own LLVM or leak into the dynamic symbol table.
+  (src/glib.py StaticLibs).
 - Two interfaces of one object must not share a display name: connections
   are saved as "object.interface" and load by name lookup, so a block
   with an "Image" input names its image output "Result".

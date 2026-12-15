@@ -90,20 +90,13 @@ static void FillFfmpegMenu(Interface, Interface::Table&, Menu& menu) {
   menu.Place(S, Proto("avcodec"));
 }
 
-static void FillTensorFlowMenu(Interface, Interface::Table&, Menu& menu) {
-  using enum ui::Dir;
-  menu.Place(N, Proto("tf:tensor"));
-  menu.Place(S, Proto("Square"));
-}
-
 static void FillPipelinesMenu(Interface self, Interface::Table&, Menu& menu) {
   using enum ui::Dir;
+  menu.Place(W, Proto("GEGL"));
   menu.Place(NW, Proto("GStreamer"));
   menu.Place(N, Interface(self.object_ptr, &kFfmpegMenu));
-  menu.Place(NE, Interface(self.object_ptr, &kTensorFlowMenu));
-  menu.Place(SW, Proto("GEGL"));
-  menu.Place(SE, Proto("PipeWire"));
-  menu.Place(S, Proto("pipewire:node"));
+  menu.Place(NE, Proto("PipeWire"));
+  menu.Place(E, Proto("pipewire:node"));
 }
 
 static const SkMatrix& KritaToLocal() {
@@ -613,7 +606,6 @@ float BetaShelfToy::Liquid::Level() const {
 }
 
 constinit Interface::Table kFfmpegMenu = MenuTable("FFmpeg", &FillFfmpegMenu);
-constinit Interface::Table kTensorFlowMenu = MenuTable("TensorFlow", &FillTensorFlowMenu);
 constinit Interface::Table kPipelinesMenu = MenuTable("Pipelines", &FillPipelinesMenu);
 
 std::unique_ptr<ObjectToy> BetaShelf::MakeToy(ui::Widget* parent) {
